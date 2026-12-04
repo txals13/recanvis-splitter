@@ -178,6 +178,33 @@
   .sheetTag{display:inline-block; font-family:monospace; font-size:11px; padding:2px 6px; margin:2px;
     border:1px solid var(--border); border-radius:4px; color:var(--muted); cursor:pointer; background:var(--panel2);}
   .sheetTag:hover{border-color:var(--accent); color:var(--text);}
+  #elementsPanel{
+    display:none; border-bottom:1px solid var(--border); padding:12px 16px;
+    background:var(--panel);
+  }
+  #elementsPanelHeader{display:flex; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;}
+  #elementsPanelHeader strong{font-size:13px; margin-right:4px;}
+  #elementsSummary{font-size:12px; color:var(--muted);}
+  #elemFilter{width:170px;}
+  #elemKindsBox{margin:0 0 10px; padding:8px 10px; background:var(--panel2);
+    border:1px solid var(--border); border-radius:6px;}
+  #elementsList{max-height:44vh; overflow:auto;}
+  .elStation{margin-bottom:6px;}
+  .elStation>summary{cursor:pointer; font-size:12px; font-weight:600; padding:3px 0;}
+  .elStation>summary span{font-weight:400; color:var(--muted);}
+  .elRow{display:grid; grid-template-columns:96px 1fr 120px auto 92px auto;
+    gap:6px; align-items:center; padding:2px 0 2px 14px;}
+  .elRow .elTag{font-family:monospace; font-size:11px; color:var(--muted);}
+  .elRow .elTag.field{color:var(--text); font-weight:600;}
+  .elRow input[type=text]{width:100%; font-size:12px;}
+  .elRow select{font-size:12px;}
+  .elRow .elSheets{font-size:11px; color:var(--muted); font-family:monospace;
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap; cursor:pointer;}
+  .elRow .elDel{padding:0 6px;}
+  .elRow label{font-size:11px; color:var(--muted); display:flex; align-items:center; gap:4px;}
+  .elKindRow{display:grid; grid-template-columns:70px 130px auto auto; gap:8px;
+    align-items:center; margin-bottom:4px; justify-content:start;}
+  .elKindRow input[type=text]{width:100%; font-size:12px; font-family:monospace;}
   .mcRow{display:grid; grid-template-columns:190px 1fr auto; gap:8px; align-items:center; margin-bottom:8px;}
   .mcRow label{font-size:12px; color:var(--muted);}
   .mcRow input{width:100%;}
@@ -373,6 +400,19 @@
   </div>
   <div id="sheetsList"></div>
   <div id="schFields"></div>
+</div>
+
+<div id="elementsPanel">
+  <div id="elementsPanelHeader">
+    <strong>Elements de l'esquema</strong>
+    <span id="elementsSummary"></span>
+    <input type="text" id="elemFilter" placeholder="filtra per etiqueta o nom">
+    <button id="elemKindsBtn" title="Quines lletres volen dir quina mena de dispositiu, i quines són de camp">Taula de lletres</button>
+    <button id="elemAddBtn" title="Afegeix a mà un element que l'esquema no ha donat">+ Element</button>
+    <button id="elementsClearBtn" style="margin-left:auto;">Buida els elements</button>
+  </div>
+  <div id="elemKindsBox" style="display:none;"></div>
+  <div id="elementsList"></div>
 </div>
 
 <div id="status"></div>
@@ -745,6 +785,14 @@ var els = {
   sheetsList: document.getElementById('sheetsList'),
   schFields: document.getElementById('schFields'),
   sheetsClearBtn: document.getElementById('sheetsClearBtn'),
+  elementsPanel: document.getElementById('elementsPanel'),
+  elementsSummary: document.getElementById('elementsSummary'),
+  elementsList: document.getElementById('elementsList'),
+  elemFilter: document.getElementById('elemFilter'),
+  elemKindsBtn: document.getElementById('elemKindsBtn'),
+  elemKindsBox: document.getElementById('elemKindsBox'),
+  elemAddBtn: document.getElementById('elemAddBtn'),
+  elementsClearBtn: document.getElementById('elementsClearBtn'),
   readManualBtn: document.getElementById('readManualBtn'),
   sectionsPanel: document.getElementById('sectionsPanel'),
   sectionsSummary: document.getElementById('sectionsSummary'),
@@ -779,7 +827,12 @@ var state = {
   editingRef: null,    // id of the marked page open in its editor
   sheets: [],          // schematic sheet number -> page, read off the title blocks
   schematic: null,     // who the schematic IS: name, revision, date (see SCHEMATIC_FIELDS)
-  sections: []         // the manual's own index: numbered heading -> first page
+  sections: [],        // the manual's own index: numbered heading -> first page
+  stations: [],        // zones of the machine, off the schematic sheet names
+  elements: [],        // every device tag printed on the schematic
+  elementEdits: null,  // what the panel corrected by hand, kept apart so a
+                       // second reading of the manual cannot wipe it
+  kindMap: null        // letters -> kind + field, his reading of the letters
 };
 // -- Who the schematic is. The devices of the electrical list are ordered off
 //    the EPLAN schematic, not off the manual, and the schematic carries its own
@@ -853,6 +906,9 @@ function resetApp(){
   state.tables = []; state.editingTable = null;
   state.refs = []; state.editingRef = null;
   state.sheets = []; state.sections = [];
+  state.stations = []; state.elements = [];
+  state.elementEdits = emptyElementEdits(); state.kindMap = defaultKindMap();
+  pageBoxCache = {};
   state.prevCatalog = null; els.recoverBtn.style.display = 'none';
   if(muDoc != null && muMod){ try{ muMod.freeDocument(muDoc); }catch(e){} }
   muDoc = null; muDocFor = null; // the wasm module itself is kept for the session
@@ -868,6 +924,8 @@ function resetApp(){
   els.refChipsList.innerHTML = '';
   els.sheetsPanel.style.display = 'none';
   els.sheetsList.innerHTML = '';
+  els.elementsPanel.style.display = 'none';
+  els.elementsList.innerHTML = '';
   els.sectionsPanel.style.display = 'none';
   els.sectionsList.innerHTML = '';
   els.dropzone.style.display = 'block';
@@ -898,6 +956,7 @@ function loadPdf(bytesForPdfjs){
   }).then(function(doc){
     state.pdfDoc = doc;
     state.numPages = doc.numPages;
+    pageBoxCache = {};   // page 200 of the last manual is not page 200 of this one
     buildGrid();
     els.header.style.display = 'flex';
     els.footer.style.display = 'flex';
@@ -926,6 +985,7 @@ function loadPdf(bytesForPdfjs){
     renderTablesPanel();
     renderRefsPanel();
     renderSheetsPanel();
+    renderElementsPanel();
   }).catch(function(err){
     console.error(err);
     setStatus('');
@@ -1451,8 +1511,8 @@ function machineFilledCount(){
 // held just the bare conjunts array — migrate those on read.
 function loadCatalogForFile(fileName){
   var raw = loadAllCatalogs()[fileName];
-  if(!raw) return { machine:emptyMachine(), portadaPage:null, specPage:null, colLayout:null, conjunts:[], tables:[], refs:[], sheets:[], sections:[] };
-  if(Array.isArray(raw)) return { machine:emptyMachine(), portadaPage:null, specPage:null, colLayout:null, conjunts:normalizeConjunts(raw), tables:[], refs:[], sheets:[], sections:[] };
+  if(!raw) return emptyCatalog();
+  if(Array.isArray(raw)) return Object.assign(emptyCatalog(), { conjunts:normalizeConjunts(raw) });
   return {
     machine: Object.assign(emptyMachine(), raw.machine || {}),
     portadaPage: raw.portadaPage || null,
@@ -1462,7 +1522,11 @@ function loadCatalogForFile(fileName){
     tables: normalizeTables(raw.tables || []),
     refs: normalizeRefs(raw.refs || []),
     sheets: normalizeSheets(raw.sheets || []),
-    sections: normalizeSections(raw.sections || [])
+    sections: normalizeSections(raw.sections || []),
+    stations: normalizeStations(raw.stations || []),
+    elements: normalizeElements(raw.elements || []),
+    elementEdits: raw.elementEdits || emptyElementEdits(),
+    kindMap: normalizeKindMap(raw.kindMap || [])
   };
 }
 // Migrates stored conjunts to the current hierarchy:
@@ -1506,17 +1570,23 @@ function grupRowCount(g){
   return (g.subgrups||[]).reduce(function(sum,sg){ return sum + sg.rows.length; }, 0);
 }
 function emptyCatalog(){
-  return { machine:emptyMachine(), portadaPage:null, specPage:null, colLayout:null, conjunts:[], tables:[], refs:[], sheets:[], sections:[] };
+  return { machine:emptyMachine(), portadaPage:null, specPage:null, colLayout:null, conjunts:[],
+           tables:[], refs:[], sheets:[], sections:[], stations:[], elements:[],
+           elementEdits:emptyElementEdits(), kindMap:defaultKindMap() };
 }
 function applyCatalog(cat){
   state.machine = cat.machine; state.schematic = cat.schematic || emptySchematic();
   state.portadaPage = cat.portadaPage; state.specPage = cat.specPage;
   state.colLayout = cat.colLayout; state.conjunts = cat.conjunts; state.tables = cat.tables;
   state.refs = cat.refs; state.sheets = cat.sheets; state.sections = cat.sections;
+  state.stations = cat.stations || []; state.elements = cat.elements || [];
+  state.elementEdits = cat.elementEdits || emptyElementEdits();
+  state.kindMap = normalizeKindMap(cat.kindMap || []);
 }
 function catalogHasContent(cat){
   if(!cat) return false;
   if(cat.conjunts.length || cat.tables.length || cat.refs.length || cat.sheets.length || cat.sections.length) return true;
+  if((cat.elements||[]).length) return true;
   if(cat.portadaPage || cat.colLayout) return true;
   return MACHINE_FIELDS.some(function(f){ return (cat.machine[f.k]||'').toString().trim(); });
 }
@@ -1527,6 +1597,7 @@ function catalogSummary(cat){
   if(cat.refs.length) parts.push(cat.refs.length + (cat.refs.length===1?' pàgina':' pàgines'));
   if(cat.sheets.length) parts.push(cat.sheets.length + ' fulls');
   if(cat.sections.length) parts.push(cat.sections.length + ' seccions');
+  if((cat.elements||[]).length) parts.push(cat.elements.length + ' elements');
   var m = MACHINE_FIELDS.filter(function(f){ return (cat.machine[f.k]||'').toString().trim(); }).length;
   if(m) parts.push(m + ' camps de màquina');
   return parts.join(', ') || 'buida';
@@ -1537,12 +1608,12 @@ els.recoverBtn.addEventListener('click', function(){
   state.prevCatalog = null;
   els.recoverBtn.style.display = 'none';
   persistConjunts();
-  renderMachinePanel(); renderSectionsPanel(); renderConjuntsPanel(); renderTablesPanel(); renderRefsPanel(); renderSheetsPanel();
+  renderMachinePanel(); renderSectionsPanel(); renderConjuntsPanel(); renderTablesPanel(); renderRefsPanel(); renderSheetsPanel(); renderElementsPanel();
   showToast('Sessió recuperada.');
 });
 function persistConjunts(){
   var all = loadAllCatalogs();
-  all[state.fileName] = { machine: state.machine, schematic: state.schematic, portadaPage: state.portadaPage, specPage: state.specPage, colLayout: state.colLayout, conjunts: state.conjunts, tables: state.tables, refs: state.refs, sheets: state.sheets, sections: state.sections };
+  all[state.fileName] = { machine: state.machine, schematic: state.schematic, portadaPage: state.portadaPage, specPage: state.specPage, colLayout: state.colLayout, conjunts: state.conjunts, tables: state.tables, refs: state.refs, sheets: state.sheets, sections: state.sections, stations: state.stations, elements: state.elements, elementEdits: state.elementEdits, kindMap: state.kindMap };
   localStorage.setItem(CATALOG_LS_KEY, JSON.stringify(all));
 }
 function uid(){
@@ -2071,6 +2142,92 @@ function uvOf(it){
   if(it.rot === 180) return {u: -it.px, v: -it.py};
   if(it.rot === 270) return {u: -it.py, v: -it.px};
   return {u: it.px, v: it.py};
+}
+// uvOf's cross axis is NOT consistently oriented: its v is +y for rot 0/180
+// but +x for rot 90/270, so "below" would mean opposite things on a sheet that
+// was placed turned and one that wasn't. Its callers only ever use |Δv|, or
+// sort within a single rotation, so that does them no harm -- but anything
+// that reads DOWNWARDS needs a signed cross axis, which is what this is: a
+// plain rotation by -θ, so w always grows towards the top of the drawing.
+function uwOf(x, y, rot){
+  if(rot === 90)  return {u: y,  w: -x};
+  if(rot === 180) return {u: -x, w: -y};
+  if(rot === 270) return {u: -y, w: x};
+  return {u: x, w: y};
+}
+// A sheet can be placed in the PDF turned any way, and then the same spot of
+// the same title block lands at wildly different coordinates. Measuring from
+// the page box's own corners, passed through the same rotation, puts every
+// sheet back on one ruler -- and on that ruler both test manuals' title
+// blocks agree to a tenth of a unit, because they are one EPLAN template.
+function frameOrigin(box, rot){
+  var u = Infinity, w = Infinity;
+  [box[0], box[2]].forEach(function(x){
+    [box[1], box[3]].forEach(function(y){
+      var c = uwOf(x, y, rot);
+      if(c.u < u) u = c.u;
+      if(c.w < w) w = c.w;
+    });
+  });
+  return {u: u, w: w};
+}
+// Where an item sits on that ruler. uc is its middle along the reading
+// direction, which is what tells which COLUMN of the drawing it belongs to:
+// a device tag and the text naming it are centred under the same symbol, not
+// aligned at their left edges.
+function sheetPos(it, org){
+  var c = uwOf(it.px, it.py, it.rot);
+  return {u: c.u - org.u, w: c.w - org.w, uc: c.u - org.u + (it.pw || 0) / 2};
+}
+// The page box pdf.js measures the text transforms against. Cached because
+// every schematic pass asks for it once per sheet.
+var pageBoxCache = {};
+function pageBox(page){
+  if(pageBoxCache[page]) return Promise.resolve(pageBoxCache[page]);
+  return state.pdfDoc.getPage(page).then(function(p){
+    var v = p.view || [0, 0, 0, 0];
+    pageBoxCache[page] = v;
+    return v;
+  });
+}
+// Glues back together what one printed string arrives as: pdf.js splits a run
+// on its own kerning, so "PROFINET" can turn up in three pieces. Same idea as
+// mergeLabelRuns, but it refuses to join pieces of DIFFERENT font sizes --
+// on a schematic a device tag (8.7 pt) can sit a hair away from the
+// cross-reference beside it (6.3 pt), and gluing those two would lose both.
+function sheetRuns(items, rot, org){
+  var lines = [];
+  items.forEach(function(it){
+    if(it.rot !== rot) return;
+    var p = sheetPos(it, org), line = null;
+    for(var i=0;i<lines.length;i++){
+      if(Math.abs(lines[i].w - p.w) < 3 && Math.abs(lines[i].fs - it.fs) < 0.3){ line = lines[i]; break; }
+    }
+    if(!line){ line = {w: p.w, fs: it.fs, run: []}; lines.push(line); }
+    line.run.push({it: it, u: p.u});
+  });
+  var out = [];
+  lines.forEach(function(line){
+    line.run.sort(function(a,b){ return a.u - b.u; });
+    var cur = null;
+    line.run.forEach(function(e){
+      var wid = e.it.pw || 0, charW = e.it.str.length ? wid / e.it.str.length : 0;
+      var gap = cur ? e.u - cur.end : Infinity;
+      if(cur && gap < Math.max(1.5, Math.max(cur.charW, charW) * 0.9)){
+        cur.o.str += (gap > 1 ? ' ' : '') + e.it.str;
+        cur.end = e.u + wid;
+        cur.o.pw = cur.end - cur.u;
+        cur.charW = Math.max(cur.charW, charW);
+      } else {
+        cur = {u: e.u, end: e.u + wid, charW: charW,
+               o: {str: e.it.str, fs: e.it.fs, rot: rot, pw: wid, u: e.u, w: line.w}};
+        out.push(cur.o);
+      }
+    });
+  });
+  // after the gluing, because a piece joining on moves the middle
+  out.forEach(function(o){ o.uc = o.u + (o.pw || 0) / 2; });
+  return out;
 }
 // Raw text items of a page with their rotation (from the text transform).
 function getPageItemsFull(page){
@@ -3751,31 +3908,89 @@ function rmRolesForGrid(grid, hdr){
   });
   return roles;
 }
-// -- the electrical material list: EPLAN's own column labels, in its own axes --
-var RM_BOM_HEADER = [
-  [/^Device tag|^Designaci[oó]n del dispositivo|^Betriebsmittel/i, 'tag'],
-  [/^Quantity|^Cantidad|^Menge/i, 'cant'],
-  [/^Designation|^Descripci|^Benennung/i, 'denominacio'],
-  [/^Type number|^Tipo|^Typnummer/i, 'tipus'],
-  [/^Manufacturer|^Fabricante|^Hersteller/i, 'fab'],
-  [/^Part number|^N[º°]? ?de art|^Referencia|^Artikelnummer/i, 'ref'],
-  [/^Page$|^P[aá]gina$|^Seite$/i, 'full']
+// -- the electrical material list --
+// Matching the printed column labels is what made a Dutch manual unreadable:
+// there the very same EPLAN list is headed "Hoeveelheid, Aanwijzing, Type
+// nummer, Artikelnummer, Pagina, Fabrikant", and no table of English, Spanish
+// and German words will ever cover the next language. The list is read by its
+// SLOT instead, on the same ruler as the title block -- its 15 pt heading, its
+// 6.3 pt header line and its seven columns land within a fifth of a unit of
+// each other in both manuals -- and then checked by what is INSIDE it: a
+// column of device tags, and a column holding numbers of sheets this manual
+// really has. Those two are what make it this list and not some other table.
+var EP_BOM_TITLE = {fs: [14.4, 15.4], w: [543, 563], u: [8, 90]};
+var EP_BOM_HDR   = {fs: [6.0, 6.5],   w: [518, 534]};
+var EP_BOM_BODY  = {fs: [4.2, 4.8]};
+var EP_BOM_COLS = [
+  {role: 'tag',         u: [16, 90]},
+  {role: 'cant',        u: [136, 186]},
+  {role: 'denominacio', u: [188, 461]},
+  {role: 'tipus',       u: [463, 613]},
+  {role: 'fab',         u: [615, 734]},
+  {role: 'ref',         u: [736, 786]},
+  {role: 'full',        u: [787, 828]}
 ];
-function rmBomRoles(pageItems){
-  var labels = [];
-  pageItems.forEach(function(it){
-    for(var k=0;k<RM_BOM_HEADER.length;k++){
-      if(RM_BOM_HEADER[k][0].test((it.str||'').trim())){ labels.push({it:it, role:RM_BOM_HEADER[k][1]}); return; }
-    }
+function bomRoleAt(u){
+  for(var i=0;i<EP_BOM_COLS.length;i++) if(inBand(u, EP_BOM_COLS[i].u)) return EP_BOM_COLS[i].role;
+  return '';
+}
+// Reads one page of the list. sheetNums is the set of sheet numbers the map
+// found, which is how the "Page" column proves it is the page column.
+function readBomPage(items, box, sheetNums, page){
+  var rots = {}, best = null;
+  items.forEach(function(it){ rots[it.rot] = 1; });
+  Object.keys(rots).forEach(function(key){
+    var rot = +key, org = frameOrigin(box, rot);
+    var runs = sheetRuns(items, rot, org);
+    var title = runs.some(function(o){
+      return inBand(o.fs, EP_BOM_TITLE.fs) && inBand(o.w, EP_BOM_TITLE.w) && inBand(o.u, EP_BOM_TITLE.u);
+    });
+    if(!title) return;
+    var hdrW = null;
+    runs.forEach(function(o){
+      if(inBand(o.fs, EP_BOM_HDR.fs) && inBand(o.w, EP_BOM_HDR.w) && (hdrW === null || o.w > hdrW)) hdrW = o.w;
+    });
+    if(hdrW === null) return;
+    // the rows run DOWNWARDS from the header line, which is what w means
+    // whichever way the sheet was placed -- with uvOf's cross axis this test
+    // came out backwards on an unturned sheet, and read the heading instead
+    var body = runs.filter(function(o){ return inBand(o.fs, EP_BOM_BODY.fs) && o.w < hdrW - 3; });
+    if(body.length < 7) return;
+    // lines at the list's own pitch; a jump of several rows is the end of it
+    var lines = [];
+    body.sort(function(a,b){ return (b.w - a.w) || (a.u - b.u); }).forEach(function(o){
+      if(lines.length && Math.abs(lines[lines.length-1].w - o.w) < 3) lines[lines.length-1].run.push(o);
+      else lines.push({w: o.w, run: [o]});
+    });
+    var gaps = [];
+    for(var i=1;i<lines.length;i++) gaps.push(lines[i-1].w - lines[i].w);
+    var sorted = gaps.slice().sort(function(a,b){ return a-b; });
+    var pitch = sorted.length ? sorted[Math.floor(sorted.length/2)] : 8;
+    for(var j=0;j<gaps.length;j++){ if(gaps[j] > pitch*3 + 2){ lines = lines.slice(0, j+1); break; } }
+    var rows = [];
+    lines.forEach(function(L){
+      var row = {page: page};
+      L.run.forEach(function(o){
+        var role = bomRoleAt(o.uc);
+        if(!role) return;
+        row[role] = row[role] ? (row[role] + ' ' + o.str) : o.str;
+      });
+      if(row.tag && /\d/.test(row.tag) && (row.ref || row.denominacio)) rows.push(row);
+    });
+    // what proves it is this list: tags in the tag column, and sheets this
+    // manual really has in the page column
+    var tagged = rows.filter(function(r){ return tagPartsOf(r.tag, sheetNums) || /^[A-Z]{1,3}\d*$/.test(r.tag); }).length;
+    var sheeted = rows.filter(function(r){ return r.full && sheetNums[sheetNumOf(r.full)]; }).length;
+    if(rows.length < 3 || tagged < rows.length * 0.6 || !sheeted) return;
+    if(!best || rows.length > best.rows.length) best = {rows: rows, roles: EP_BOM_COLS.map(function(c){ return c.role; })};
   });
-  if(labels.length < 5) return null;
-  return labels;
+  return best;
 }
 // -- the pass itself --
 function rmCollectPage(page){
-  return getPageItemsFull(page).then(function(items){
-    var lines = rmLines(items, 0);
-    var info = {page:page, items:items, lines:lines, manualPage: rmPageNumberOf(lines), headings: rmHeadingsOf(lines, rmMedianFs(lines))};
+  return Promise.all([getPageItemsFull(page), pageBox(page)]).then(function(r){
+    var items = r[0], lines = rmLines(items, 0);
+    var info = {page:page, items:items, box:r[1], lines:lines, manualPage: rmPageNumberOf(lines), headings: rmHeadingsOf(lines, rmMedianFs(lines))};
     info.body = info.manualPage != null;
     return info;
   });
@@ -3787,8 +4002,9 @@ function readManual(){
   state.conjunts = state.conjunts.filter(function(c){ return !c.auto; });
   state.refs = state.refs.filter(function(r){ return !r.auto; });
   state.sheets = state.sheets.filter(function(x){ return !x.auto; });
+  state.elements = state.elements.filter(function(e){ return !e.auto; });
   var N = state.numPages, infos = [];
-  var report = {sections:0, machine:0, spares:0, electrical:0, matrix:0, refs:0, sheets:0};
+  var report = {sections:0, machine:0, spares:0, electrical:0, matrix:0, refs:0, sheets:0, elements:0, stations:0};
   var chain = Promise.resolve();
   for(var p=1;p<=N;p++) (function(p){
     chain = chain.then(function(){
@@ -3903,61 +4119,58 @@ function readManual(){
     state.refs.sort(byRefPage);
     // 6. the schematic annex: sheet numbers, and the material lists
     var annex = infos.filter(function(info){ return !info.body; });
-    var bomRows = 0, tE = null, sheetPages = [];
+    var bomRows = 0, tE = null, sheetPages = [], cards = [];
     var chain2 = Promise.resolve();
     annex.forEach(function(info){
       chain2 = chain2.then(function(){
-        return readSheetNumber(info.page).then(function(sheet){
+        return readSheetCard(info.page).then(function(card){
+          var sheet = card && card.sheet;
           if(sheet){
             sheetPages.push(info.page);
-            if(!state.sheets.some(function(x){ return x.page === info.page; }) && !state.sheets.some(function(x){ return x.sheet === sheet; })){
-              state.sheets.push({sheet:sheet, page:info.page, auto:true}); report.sheets++;
+            cards.push({sheet: sheet, title: card.title, rot: card.rot, org: card.org, page: info.page});
+            var had = state.sheets.filter(function(x){ return x.page === info.page; })[0];
+            if(!had && !state.sheets.some(function(x){ return x.sheet === sheet; })){
+              state.sheets.push({sheet:sheet, page:info.page, title:card.title||'', auto:true}); report.sheets++;
+            } else if(had && !had.title && card.title){
+              had.title = card.title;   // a map made before the names were read
             }
           }
-          var labels = rmBomRoles(info.items);
-          if(!labels) return;
-          if(state.tables.some(function(t){ return t.kind === 'electrical' && t.auto && t.pages.indexOf(info.page) >= 0; })) return;
-          // the list's own axes: rows across the labels' line, one per component
-          var hdrV = labels.reduce(function(a, L){ return a + uvOf(L.it).v; }, 0) / labels.length;
-          var bodyItems = info.items.filter(function(it){ return it.rot === labels[0].it.rot && uvOf(it).v > hdrV + 3; });
-          if(!bodyItems.length) return;
-          // The rows run on at one pitch from the labels' line; the title
-          // block further down the sheet is text too, and in the same axes,
-          // but a jump of several rows separates it. The list ends there.
-          var vs = {}; bodyItems.forEach(function(it){ vs[Math.round(uvOf(it).v)] = 1; });
-          var vk = Object.keys(vs).map(Number).sort(function(a,b){ return a-b; }), gaps = [];
-          for(var g=1; g<vk.length; g++) gaps.push(vk[g]-vk[g-1]);
-          var sortedGaps = gaps.slice().sort(function(a,b){ return a-b; });
-          var pitchV = sortedGaps.length ? sortedGaps[Math.floor(sortedGaps.length/2)] : 8;
-          var cutV = Infinity;
-          for(var g2=0; g2<gaps.length; g2++){ if(gaps[g2] > pitchV*3 + 2){ cutV = vk[g2] + pitchV/2; break; } }
-          bodyItems = bodyItems.filter(function(it){ return uvOf(it).v < cutV; });
-          var gridE = itemsToGrid(bodyItems);
-          // name the columns by the label whose along-position they share
-          var rolesE = gridE.cols.map(function(x){
-            var best = '', bd = Infinity;
-            labels.forEach(function(L){ var d = Math.abs(uvOf(L.it).u - x); if(d < bd){ bd = d; best = L.role; } });
-            return bd < 60 ? best : '';
-          });
-          var rowsE = [];
-          gridE.rows.forEach(function(cells){
-            var row = rowFromFieldCells(cells, rolesE, info.page);
-            if(row && row.tag && /\d/.test(row.tag) && (row.ref || row.denominacio) && !/^(Device tag|Page|Part number)$/i.test(row.ref||'')) rowsE.push(row);
-          });
-          if(!rowsE.length) return;
-          if(!tE){
-            tE = {id:uid(), kind:'electrical', name:'Llista de materials elèctrica', pages:[], fields:[], labels:{}, colRoles:rolesE.slice(), rows:[], auto:true};
-            state.tables.push(tE);
-          }
-          tE.pages.push(info.page);
-          rowsE.forEach(function(r){ tE.rows.push(r); });
-          bomRows += rowsE.length;
         });
       });
     });
     return chain2.then(function(){
       state.sheets.sort(function(a,b){ return a.page - b.page; });
+      // The material list is read on a second pass over the same pages,
+      // because what proves a page IS the list is that its last column holds
+      // numbers of sheets this manual has -- and those are only all known now.
+      var sheetNums = {};
+      state.sheets.forEach(function(x){ var n = sheetNumOf(x.sheet); if(n) sheetNums[n] = 1; });
+      annex.forEach(function(info){
+        var bom = readBomPage(info.items, info.box || [0, 0, 0, 0], sheetNums, info.page);
+        if(!bom) return;
+        if(state.tables.some(function(t){ return t.kind === 'electrical' && t.auto && t.pages.indexOf(info.page) >= 0; })) return;
+        if(!tE){
+          tE = {id:uid(), kind:'electrical', name:'Llista de materials elèctrica', pages:[], fields:[], labels:{}, colRoles:bom.roles.slice(), rows:[], auto:true};
+          state.tables.push(tE);
+        }
+        tE.pages.push(info.page);
+        bom.rows.forEach(function(r){ tE.rows.push(r); });
+        bomRows += bom.rows.length;
+      });
       report.electrical = bomRows;
+      // The devices, off the very pages just read -- infos already holds
+      // every page's text items, so no sheet is opened twice.
+      if(cards.length){
+        var found = readElements(cards, function(c){ var i = infos[c.page - 1]; return i && i.items; });
+        state.stations = found.stations;
+        found.elements.forEach(function(e){
+          if(!state.elements.some(function(x){ return x.tag === e.tag; })) state.elements.push(e);
+        });
+        applyElementEdits();
+        state.elements.sort(byElement);
+        report.elements = state.elements.filter(function(e){ return e.auto; }).length;
+        report.stations = state.stations.length;
+      }
     }).then(function(){
       // 7. the mechanical drawings. A drawing sheet is one that carries its
       // own parts list -- the title block and the printed POS./CANT. header
@@ -3997,7 +4210,7 @@ function readManual(){
       });
     }).then(function(){
       persistConjunts();
-      renderMachinePanel(); renderSectionsPanel(); renderConjuntsPanel(); renderTablesPanel(); renderRefsPanel(); renderSheetsPanel();
+      renderMachinePanel(); renderSectionsPanel(); renderConjuntsPanel(); renderTablesPanel(); renderRefsPanel(); renderSheetsPanel(); renderElementsPanel();
       btn.disabled = false; btn.textContent = lbl;
       var parts = [];
       parts.push(report.sections + ' seccions');
@@ -4008,6 +4221,7 @@ function readManual(){
       if(report.drawings) parts.push(report.drawings + ' dibuixos amb ' + report.drawingRows + ' posicions');
       if(report.refs) parts.push(report.refs + ' pàgines marcades');
       if(report.sheets) parts.push(report.sheets + ' fulls');
+      if(report.elements) parts.push(report.elements + ' elements en ' + report.stations + ' estacions');
       var msg = 'Manual llegit: ' + parts.join(' · ') + '. Tot es pot revisar i corregir als panells.';
       setStatus(msg);
       showToast(msg, 8000);
@@ -4034,42 +4248,54 @@ function sheetTokenOf(str){
   var t = (str||'').trim();
   return /^\d{1,5}[A-Z]?$/.test(t) ? t : null;
 }
-// The title block prints "Page" and, a little further along the reading
-// direction and exactly in line with it, the sheet's own number; the number
-// of the NEXT sheet sits beside it, out of line, which is what keeps it out.
-// Everything is measured in the sheet's own axes, so a landscape annex (every
-// item at 90°) and a portrait page read the same way.
-function readSheetNumber(page){
-  return getPageItemsFull(page).then(function(items){
-    var best = null;
-    items.forEach(function(l){
-      if(!/^(Page|P[aá]g\.?|Pàgina|Hoja|Full|Blatt)$/i.test((l.str||'').trim())) return;
-      var lu = uvOf(l);
-      // "Page 1 of 10" is a count of sheets, not a sheet's own number: a
-      // title block that says "of" / "de" right after the label isn't EPLAN's
-      var ofWord = items.some(function(i){
-        if(i === l || (i.rot||0) !== (l.rot||0)) return false;
-        if(!/^(of|de)$/i.test((i.str||'').trim())) return false;
-        var u = uvOf(i); return Math.abs(u.v - lu.v) < 16 && u.u > lu.u - 5 && u.u - lu.u < 130;
+// Read by the SLOT, not by the word. Looking for the printed label first --
+// "Page", "Hoja", "Blatt" -- is what made a Dutch manual unreadable, where the
+// same EPLAN template says "NUMERO PAGINA": the words change with the language
+// and with who drew the sheet, the slot does not. So the number is simply the
+// 7.5 pt sheet token in the far corner of the title block, and the name of the
+// sheet the 6.3 pt text of the description cell, both measured on the ruler
+// frameOrigin lays over the sheet -- which is why a turned annex and an
+// unturned one read the same. The figures below were measured on two manuals
+// drawn years apart, and they agreed to a tenth of a unit.
+var EP_NUM   = {fs: [7.2, 7.8], u: [800, 840], w: [3, 9]};
+var EP_TITLE = {fs: [6.0, 6.5], u: [455, 620], w: [10, 28]};
+function inBand(v, b){ return v >= b[0] && v <= b[1]; }
+// A sheet carrying an embedded drawing can hold hundreds of items in some
+// other rotation than its own, so the sheet's frame is not the commonest one:
+// it is whichever rotation puts a sheet number in the title block's corner.
+function readSheetCard(page){
+  return Promise.all([getPageItemsFull(page), pageBox(page)]).then(function(r){
+    var items = r[0], box = r[1], rots = {}, best = null;
+    items.forEach(function(it){ rots[it.rot] = 1; });
+    Object.keys(rots).forEach(function(key){
+      var rot = +key, org = frameOrigin(box, rot);
+      var runs = sheetRuns(items, rot, org), num = null, numU = -Infinity, tit = [];
+      runs.forEach(function(o){
+        if(inBand(o.fs, EP_NUM.fs) && inBand(o.u, EP_NUM.u) && inBand(o.w, EP_NUM.w)){
+          var t = sheetTokenOf(o.str);
+          if(t && o.u > numU){ num = t; numU = o.u; }
+        }
+        if(inBand(o.fs, EP_TITLE.fs) && inBand(o.u, EP_TITLE.u) && inBand(o.w, EP_TITLE.w)) tit.push(o);
       });
-      if(ofWord) return;
-      items.forEach(function(i){
-        if(i === l || (i.rot||0) !== (l.rot||0)) return;
-        var t = sheetTokenOf(i.str); if(!t) return;
-        var u = uvOf(i), du = u.u - lu.u, dv = Math.abs(u.v - lu.v);
-        if(dv > 3 || du <= 0 || du > 130) return;
-        if(!best || du < best.du) best = {sheet:t, du:du};
-      });
+      if(!num) return;
+      // the description cell holds two lines, and the second is part of the
+      // name: "STATION 700:" over "BOX FORMER" is one title
+      tit.sort(function(a,b){ return (b.w - a.w) || (a.u - b.u); });
+      var title = tit.map(function(o){ return o.str; }).join(' ').replace(/\s+/g, ' ').trim();
+      if(!best || title.length > best.title.length) best = {sheet: num, title: title, rot: rot, org: org};
     });
-    return best ? best.sheet : null;
+    return best;
   }).catch(function(){ return null; });
+}
+function readSheetNumber(page){
+  return readSheetCard(page).then(function(c){ return c ? c.sheet : null; });
 }
 function normalizeSheets(list){
   var seen = {};
   return (list||[]).map(function(x){
     x = x || {};
     var p = parseInt(x.page, 10), t = sheetTokenOf(x.sheet);
-    return (t && !isNaN(p)) ? {sheet:t, page:p, auto: !!x.auto} : null;
+    return (t && !isNaN(p)) ? {sheet:t, page:p, title: (x.title||'').toString(), auto: !!x.auto} : null;
   }).filter(function(x){ if(!x || seen[x.page]) return false; seen[x.page] = 1; return true; })
     .sort(function(a,b){ return a.page - b.page; });
 }
@@ -4096,7 +4322,7 @@ function renderSheetsPanel(){
   state.sheets.forEach(function(x){
     var tag = document.createElement('span'); tag.className = 'sheetTag';
     tag.textContent = x.sheet + '→' + x.page;
-    tag.title = 'Full ' + x.sheet + ' és la pàgina ' + x.page + ' (clica per veure-la)';
+    tag.title = 'Full ' + x.sheet + (x.title ? ' · ' + x.title : '') + ' és la pàgina ' + x.page + ' (clica per veure-la)';
     tag.addEventListener('click', function(){ openModal(x.page); });
     els.sheetsList.appendChild(tag);
   });
@@ -4144,12 +4370,14 @@ function scanSheets(pages){
   return pages.reduce(function(chain, p, idx){
     return chain.then(function(){
       btn.textContent = 'Llegint ' + (idx+1) + ' / ' + pages.length + '…';
-      return readSheetNumber(p).then(function(sheet){
+      return readSheetCard(p).then(function(card){
+        var sheet = card && card.sheet;
         if(!sheet){ missing.push(p); return; }
         var other = bySheet[sheet];
         if(other && other.page !== p){ dupes.push(sheet + ' (p. ' + other.page + ' i ' + p + ')'); return; }
         if(byPage[p]){ delete bySheet[byPage[p].sheet]; byPage[p].sheet = sheet; }
-        else { byPage[p] = {sheet:sheet, page:p}; state.sheets.push(byPage[p]); }
+        else { byPage[p] = {sheet:sheet, page:p, title:''}; state.sheets.push(byPage[p]); }
+        if(card.title) byPage[p].title = card.title;
         bySheet[sheet] = byPage[p]; found++;
       });
     });
@@ -4174,6 +4402,489 @@ els.sheetsClearBtn.addEventListener('click', function(){
   if(!confirm('Buidar el mapa de ' + state.sheets.length + ' fulls?')) return;
   state.sheets = [];
   persistConjunts(); renderSheetsPanel();
+});
+
+// ===== Stations and elements ===============================================
+// What the field app wants off a schematic is not the drawing but what is ON
+// it: the zone of the machine a circuit belongs to, and every device printed
+// anywhere on the sheets -- motors and solenoid valves included, which the
+// material list does not carry because nobody buys them as spares.
+//
+// Both come off the same reading. A sheet titled "STATION nnn: NAME" opens a
+// station that runs until the next one; the sheets before the first (90 and
+// up) are the cabinet, and the sheets below 90 are drawings of the machine,
+// not a zone of it. A device tag is the sheet's number with what the device is
+// and which one it is -- 540SB16 -- or the other way round for the ones drawn
+// letter-first, M791. The letters say what kind of thing it is, and the text
+// printed under the tag says what it DOES, which is the only part a
+// technician can search by.
+var ELEMENT_KINDS = [
+  {kind:'sensor',   label:'sensor'},
+  {kind:'valve',    label:'electrovàlvula'},
+  {kind:'safety',   label:'seguretat'},
+  {kind:'motor',    label:'motor'},
+  {kind:'button',   label:'polsador'},
+  {kind:'light',    label:'pilot'},
+  {kind:'pressure', label:'pressòstat'}
+];
+// The reading of the letters, which is a guess the manual never states: it is
+// shown and edited in the panel, and travels with the catalog, because the
+// next drawer may letter things differently. "Field" is what a technician can
+// reach standing at the machine; the rest lives in the cabinet.
+function defaultKindMap(){
+  return [
+    {letters:'SB', kind:'sensor',   field:true},
+    {letters:'Y',  kind:'valve',    field:true},
+    {letters:'SF', kind:'safety',   field:true},
+    {letters:'M',  kind:'motor',    field:true},
+    {letters:'AM', kind:'motor',    field:true},
+    {letters:'BM', kind:'motor',    field:true},
+    {letters:'S',  kind:'button',   field:true},
+    {letters:'SH', kind:'button',   field:true},
+    {letters:'H',  kind:'light',    field:true},
+    {letters:'SP', kind:'pressure', field:true}
+  ];
+}
+function kindMapOf(){
+  if(!state.kindMap || !state.kindMap.length) state.kindMap = defaultKindMap();
+  return state.kindMap;
+}
+function kindRowFor(letters){
+  var map = kindMapOf();
+  for(var i=0;i<map.length;i++) if(map[i].letters === letters) return map[i];
+  return null;
+}
+function kindLabel(kind){
+  for(var i=0;i<ELEMENT_KINDS.length;i++) if(ELEMENT_KINDS[i].kind === kind) return ELEMENT_KINDS[i].label;
+  return '';
+}
+// -- the two printed shapes of a tag --
+var TAG_SHEET_FIRST = /^(\d{2,4})([A-Z]{1,3})(\d{1,3})([A-Z]?)$/;   // 540SB16
+var TAG_LETTER_FIRST = /^([A-Z]{1,3})(\d{2,4})([A-Z]?\d*)$/;        // M791, P340A
+// A tag has to carry the number of a sheet that EXISTS, or every code printed
+// on a schematic -- wire cross-sections, cable names, PLC addresses -- would
+// pass for a device.
+function tagPartsOf(str, sheetNums){
+  var t = (str||'').trim(), m = TAG_SHEET_FIRST.exec(t);
+  if(m && sheetNums[m[1]]) return {num: m[1], letters: m[2]};
+  m = TAG_LETTER_FIRST.exec(t);
+  if(m && sheetNums[m[2]]) return {num: m[2], letters: m[1]};
+  return null;
+}
+function sheetNumOf(sheet){
+  var m = /^(\d+)/.exec(String(sheet||''));
+  return m ? m[1] : null;
+}
+var EP_TAG  = {fs: [8.4, 9.1]};
+var EP_NAME = {fs: [7.2, 7.8]};
+var NAME_DW = 150;   // a description is never further below its tag than this
+var NAME_DU = 45;    // nor further sideways: that would be the next column
+var NAME_GAP = 14;   // the description band's own line pitch is 12
+// Stations, off the sheet names. The number in the title is the one that
+// counts; which sheets fall in it is decided by sheet number, not by where
+// the title happens to sit.
+function stationsFromSheets(sheets){
+  var out = [];
+  (sheets||[]).forEach(function(x){
+    var m = /^\s*STATION\s+(\d+)\s*[:.\-]?\s*(.*)$/i.exec(x.title || '');
+    if(!m) return;
+    var num = parseInt(m[1], 10);
+    if(isNaN(num) || out.some(function(s){ return s.num === num; })) return;
+    out.push({num: num, name: (m[2]||'').trim(), sheet: x.sheet});
+  });
+  out.sort(function(a,b){ return a.num - b.num; });
+  return out;
+}
+// A device belongs to the station its OWN NUMBER falls in -- there are sheets
+// of one station titled with the name of another, so the title cannot decide
+// this. Below 90 is a drawing of the machine and no zone at all; before the
+// first station, the cabinet.
+function stationOfSheetNum(num, stations){
+  var n = parseInt(num, 10);
+  if(isNaN(n) || n < 90) return null;
+  var hit = null;
+  (stations||[]).forEach(function(s){ if(n >= s.num) hit = s.num; });
+  return hit === null ? 0 : hit;
+}
+// Reads one sheet: the tags printed on it, and the description of each one
+// that belongs to this sheet.
+function elementsOnSheet(card, items, sheetNums, into){
+  var runs = sheetRuns(items, card.rot, card.org);
+  var mine = sheetNumOf(card.sheet);
+  var tags = [], names = [];
+  runs.forEach(function(o){
+    if(inBand(o.fs, EP_TAG.fs)){
+      var parts = tagPartsOf(o.str, sheetNums);
+      if(parts){ tags.push({o: o, parts: parts}); return; }
+    }
+    // the sheet's own number sits at this size too, down in the title block
+    if(inBand(o.fs, EP_NAME.fs) && !(inBand(o.u, EP_NUM.u) && inBand(o.w, EP_NUM.w))) names.push(o);
+  });
+  tags.forEach(function(t){
+    var tag = t.o.str;
+    var e = into[tag];
+    if(!e){
+      e = into[tag] = {tag: tag, letters: t.parts.letters, num: t.parts.num,
+                       sheet: null, sheets: [], name: ''};
+    }
+    if(e.sheets.indexOf(card.sheet) < 0) e.sheets.push(card.sheet);
+    // 541SB10 is printed on sheet 541A, not on 541: a tag's own sheet is the
+    // one it is DRAWN on whose number matches it, suffix and all.
+    if(!e.sheet && mine === t.parts.num) e.sheet = card.sheet;
+  });
+  // Every description goes to its NEAREST tag above it, so the column next
+  // door can never claim it -- and only on the tag's own sheet, because
+  // elsewhere the tag is just a cross-reference with no description of its own.
+  var own = tags.filter(function(t){ return mine === t.parts.num; });
+  if(!own.length) return;
+  var claim = {};
+  names.forEach(function(o){
+    var best = null, bd = Infinity;
+    own.forEach(function(t){
+      var dw = t.o.w - o.w;
+      if(dw <= 0 || dw > NAME_DW) return;
+      var d = Math.abs(o.uc - t.o.uc);
+      if(d > NAME_DU || d >= bd) return;
+      best = t; bd = d;
+    });
+    if(best){ (claim[best.o.str] = claim[best.o.str] || []).push(o); }
+  });
+  Object.keys(claim).forEach(function(tag){
+    var e = into[tag];
+    if(!e || e.name) return;
+    var lines = [];
+    claim[tag].sort(function(a,b){ return (b.w - a.w) || (a.u - b.u); }).forEach(function(o){
+      if(lines.length && Math.abs(lines[lines.length-1].w - o.w) < 3) lines[lines.length-1].run.push(o);
+      else lines.push({w: o.w, run: [o]});
+    });
+    // A symbol prints its own marking inside itself -- "M" over a motor, "3~"
+    // under it: one tiny token alone on a line. A description is words. Taking
+    // those lines out first is what stops a motor from being named "3~",
+    // without having to guess how far down the description starts.
+    lines = lines.filter(function(L){ return !(L.run.length === 1 && L.run[0].str.length <= 2); });
+    var keep = [];
+    for(var i=0;i<lines.length;i++){
+      if(keep.length && keep[keep.length-1].w - lines[i].w > NAME_GAP) break;
+      keep.push(lines[i]);
+    }
+    var txt = keep.map(function(L){
+      return L.run.sort(function(a,b){ return a.u - b.u; }).map(function(o){ return o.str; }).join(' ');
+    }).join(' ').replace(/\s+/g, ' ').trim();
+    if(txt) e.name = txt;
+  });
+}
+// The kind and the "field" flag of an element follow the letters table unless
+// the panel has said otherwise for that one element.
+function applyKindMap(e){
+  var row = kindRowFor(e.letters);
+  e.kind = row ? row.kind : '';
+  e.field = row ? !!row.field : false;
+}
+function emptyElementEdits(){ return {}; }
+function elementEditsOf(){
+  if(!state.elementEdits) state.elementEdits = emptyElementEdits();
+  return state.elementEdits;
+}
+// What the panel corrected by hand, put back on top of a fresh reading. This
+// is what makes a second pass over the manual safe: the reading is redone from
+// scratch, and then every hand correction -- a name, a kind, a station, an
+// element struck out -- lands on it again.
+function applyElementEdits(){
+  var ed = elementEditsOf();
+  state.elements = state.elements.filter(function(e){
+    return !(e.auto && ed[e.tag] && ed[e.tag].gone);
+  });
+  state.elements.forEach(function(e){
+    var o = ed[e.tag];
+    if(!o) return;
+    ['name', 'kind', 'station'].forEach(function(k){ if(o[k] !== undefined) e[k] = o[k]; });
+    if(o.field !== undefined) e.field = !!o.field;
+  });
+}
+function noteElementEdit(tag, key, value){
+  var ed = elementEditsOf();
+  (ed[tag] = ed[tag] || {})[key] = value;
+}
+function normalizeStations(list){
+  var seen = {};
+  return (list||[]).map(function(x){
+    x = x || {};
+    var n = parseInt(x.num, 10);
+    return isNaN(n) ? null : {num: n, name: (x.name||'').toString(), sheet: (x.sheet||'').toString()};
+  }).filter(function(x){ if(!x || seen[x.num]) return false; seen[x.num] = 1; return true; })
+    .sort(function(a,b){ return a.num - b.num; });
+}
+function normalizeElements(list){
+  var seen = {};
+  return (list||[]).map(function(x){
+    x = x || {};
+    var tag = (x.tag||'').toString().trim();
+    if(!tag) return null;
+    var st = (x.station === null || x.station === undefined || x.station === '') ? null : parseInt(x.station, 10);
+    return {tag: tag,
+            letters: (x.letters||'').toString(),
+            kind: (x.kind||'').toString(),
+            field: !!x.field,
+            station: isNaN(st) ? null : st,
+            name: (x.name||'').toString(),
+            sheet: (x.sheet||'').toString(),
+            sheets: Array.isArray(x.sheets) ? x.sheets.map(String) : [],
+            auto: !!x.auto};
+  }).filter(function(x){ if(!x || seen[x.tag]) return false; seen[x.tag] = 1; return true; })
+    .sort(byElement);
+}
+function byElement(a, b){
+  var sa = a.station === null ? 1e9 : a.station, sb = b.station === null ? 1e9 : b.station;
+  if(sa !== sb) return sa - sb;
+  var na = parseInt(a.num || sheetNumOf(a.sheet) || 0, 10), nb = parseInt(b.num || sheetNumOf(b.sheet) || 0, 10);
+  if(na !== nb) return na - nb;
+  return a.tag < b.tag ? -1 : (a.tag > b.tag ? 1 : 0);
+}
+function normalizeKindMap(list){
+  var out = (list||[]).map(function(x){
+    x = x || {};
+    var L = (x.letters||'').toString().trim().toUpperCase();
+    return L ? {letters: L, kind: (x.kind||'').toString(), field: !!x.field} : null;
+  }).filter(Boolean);
+  return out.length ? out : defaultKindMap();
+}
+// The whole schematic pass, over the sheets the map already found. Reuses the
+// page items the manual read collected, so nothing is read twice.
+function readElements(cards, itemsOf){
+  var sheetNums = {};
+  cards.forEach(function(c){ var n = sheetNumOf(c.sheet); if(n) sheetNums[n] = 1; });
+  var into = {};
+  cards.forEach(function(c){
+    var items = itemsOf(c);
+    if(items) elementsOnSheet(c, items, sheetNums, into);
+  });
+  var stations = stationsFromSheets(cards);
+  var out = Object.keys(into).map(function(tag){
+    var e = into[tag];
+    if(!e.sheet) e.sheet = e.sheets.slice().sort()[0] || '';
+    e.station = stationOfSheetNum(e.num, stations);
+    e.sheets.sort();
+    e.auto = true;
+    applyKindMap(e);
+    return e;
+  });
+  out.sort(byElement);
+  return {stations: stations, elements: out};
+}
+function stationName(num){
+  if(num === null || num === undefined) return 'Sense estació';
+  if(num === 0) return 'Armari';
+  var hit = (state.stations||[]).filter(function(s){ return s.num === num; })[0];
+  return 'Estació ' + num + (hit && hit.name ? ': ' + hit.name : '');
+}
+// -- the review panel --
+// The reading gets most of it right and some of it wrong: a description can
+// come out with a word of the column next door, and whether a letter means a
+// sensor or a cabinet relay is a judgement about THIS drawer's habits. So
+// everything the field app will show is editable here, and every correction is
+// written to elementEdits, which survives reading the manual again.
+function renderElementsPanel(){
+  var n = (state.elements||[]).length;
+  els.elementsPanel.style.display = n ? 'block' : 'none';
+  els.elementsList.innerHTML = '';
+  if(!n) return;
+  var field = state.elements.filter(function(e){ return e.field; });
+  var named = field.filter(function(e){ return (e.name||'').trim(); });
+  els.elementsSummary.textContent = n + ' elements · ' + (state.stations||[]).length + ' estacions · ' +
+    field.length + ' de camp, ' + named.length + ' amb nom';
+  var q = (els.elemFilter.value || '').trim().toLowerCase();
+  var shown = state.elements.filter(function(e){
+    return !q || e.tag.toLowerCase().indexOf(q) >= 0 || (e.name||'').toLowerCase().indexOf(q) >= 0;
+  });
+  var groups = [], byStation = {};
+  shown.forEach(function(e){
+    var k = e.station === null ? 'x' : String(e.station);
+    if(!byStation[k]){ byStation[k] = {station: e.station, rows: []}; groups.push(byStation[k]); }
+    byStation[k].rows.push(e);
+  });
+  groups.forEach(function(g){
+    var box = document.createElement('details');
+    box.className = 'elStation';
+    box.open = !!q || groups.length <= 2;
+    var sum = document.createElement('summary');
+    var nf = g.rows.filter(function(e){ return e.field; }).length;
+    sum.innerHTML = '';
+    sum.appendChild(document.createTextNode(stationName(g.station) + ' '));
+    var cnt = document.createElement('span');
+    cnt.textContent = '(' + g.rows.length + ' elements, ' + nf + ' de camp)';
+    sum.appendChild(cnt);
+    box.appendChild(sum);
+    g.rows.forEach(function(e){ box.appendChild(elementRow(e)); });
+    els.elementsList.appendChild(box);
+  });
+}
+function elementRow(e){
+  var row = document.createElement('div'); row.className = 'elRow';
+  var tag = document.createElement('span');
+  tag.className = 'elTag' + (e.field ? ' field' : '');
+  tag.textContent = e.tag;
+  tag.title = 'Full ' + (e.sheet || '?') + (e.auto ? '' : ' · afegit a mà');
+  row.appendChild(tag);
+
+  var name = document.createElement('input'); name.type = 'text';
+  name.value = e.name || '';
+  name.placeholder = 'què fa (tal com surt imprès)';
+  name.addEventListener('input', function(){ e.name = name.value; });
+  name.addEventListener('change', function(){ noteElementEdit(e.tag, 'name', e.name); persistConjunts(); renderElementsPanel(); });
+  row.appendChild(name);
+
+  var kind = document.createElement('select');
+  [{kind:'', label:'— sense mena —'}].concat(ELEMENT_KINDS).forEach(function(k){
+    var o = document.createElement('option'); o.value = k.kind; o.textContent = k.label;
+    if(k.kind === (e.kind||'')) o.selected = true;
+    kind.appendChild(o);
+  });
+  kind.addEventListener('change', function(){
+    e.kind = kind.value;
+    noteElementEdit(e.tag, 'kind', e.kind);
+    persistConjunts();
+  });
+  row.appendChild(kind);
+
+  var lab = document.createElement('label');
+  var chk = document.createElement('input'); chk.type = 'checkbox'; chk.checked = !!e.field;
+  chk.addEventListener('change', function(){
+    e.field = chk.checked;
+    noteElementEdit(e.tag, 'field', e.field);
+    persistConjunts(); renderElementsPanel();
+  });
+  lab.appendChild(chk); lab.appendChild(document.createTextNode('de camp'));
+  row.appendChild(lab);
+
+  var sh = document.createElement('span'); sh.className = 'elSheets';
+  sh.textContent = (e.sheets||[]).join(' ');
+  sh.title = 'Fulls on surt: ' + ((e.sheets||[]).join(', ') || '—') + ' (clica per obrir el seu)';
+  sh.addEventListener('click', function(){
+    var hit = (state.sheets||[]).filter(function(x){ return x.sheet === e.sheet; })[0];
+    if(hit && hit.page) openModal(hit.page);
+  });
+  row.appendChild(sh);
+
+  var del = document.createElement('button'); del.className = 'elDel'; del.textContent = '×';
+  del.title = 'Treu aquest element (i no torna en rellegir el manual)';
+  del.addEventListener('click', function(){
+    state.elements = state.elements.filter(function(x){ return x !== e; });
+    // a struck-out reading has to stay struck out: without the mark the next
+    // pass over the manual would simply find it again
+    if(e.auto) noteElementEdit(e.tag, 'gone', true);
+    else if(state.elementEdits) delete state.elementEdits[e.tag];
+    persistConjunts(); renderElementsPanel();
+  });
+  row.appendChild(del);
+  return row;
+}
+function renderKindsBox(){
+  var box = els.elemKindsBox;
+  box.innerHTML = '';
+  var head = document.createElement('div');
+  head.style.cssText = 'font-size:11px; color:var(--muted); margin-bottom:6px;';
+  head.textContent = 'Les lletres de l\'etiqueta diuen quina mena de dispositiu és. Això és una lectura, no res que el manual digui: canvia-la i els elements que no hagis tocat un per un s\'hi tornen a acollir.';
+  box.appendChild(head);
+  kindMapOf().forEach(function(r){
+    var row = document.createElement('div'); row.className = 'elKindRow';
+    var L = document.createElement('input'); L.type = 'text'; L.value = r.letters;
+    L.addEventListener('change', function(){
+      r.letters = (L.value||'').trim().toUpperCase(); L.value = r.letters;
+      reapplyKindMap();
+    });
+    row.appendChild(L);
+    var sel = document.createElement('select');
+    [{kind:'', label:'— sense mena —'}].concat(ELEMENT_KINDS).forEach(function(k){
+      var o = document.createElement('option'); o.value = k.kind; o.textContent = k.label;
+      if(k.kind === (r.kind||'')) o.selected = true;
+      sel.appendChild(o);
+    });
+    sel.addEventListener('change', function(){ r.kind = sel.value; reapplyKindMap(); });
+    row.appendChild(sel);
+    var lab = document.createElement('label');
+    lab.style.cssText = 'font-size:11px; color:var(--muted); display:flex; align-items:center; gap:4px;';
+    var chk = document.createElement('input'); chk.type = 'checkbox'; chk.checked = !!r.field;
+    chk.addEventListener('change', function(){ r.field = chk.checked; reapplyKindMap(); });
+    lab.appendChild(chk); lab.appendChild(document.createTextNode('de camp'));
+    row.appendChild(lab);
+    var del = document.createElement('button'); del.textContent = '×';
+    del.title = 'Treu aquesta lletra de la taula';
+    del.addEventListener('click', function(){
+      state.kindMap = kindMapOf().filter(function(x){ return x !== r; });
+      reapplyKindMap(); renderKindsBox();
+    });
+    row.appendChild(del);
+    box.appendChild(row);
+  });
+  var add = document.createElement('button');
+  add.textContent = '+ Lletra';
+  add.addEventListener('click', function(){
+    kindMapOf().push({letters:'', kind:'', field:true});
+    renderKindsBox();
+  });
+  box.appendChild(add);
+  // which letters the manual actually prints, so nothing has to be guessed
+  var counts = {};
+  (state.elements||[]).forEach(function(e){ counts[e.letters] = (counts[e.letters]||0) + 1; });
+  var keys = Object.keys(counts).sort(function(a,b){ return counts[b] - counts[a]; });
+  if(keys.length){
+    var seen = document.createElement('div');
+    seen.style.cssText = 'font-size:11px; color:var(--muted); margin-top:8px;';
+    seen.textContent = 'Lletres que surten en aquest manual: ' + keys.map(function(k){
+      return k + ' (' + counts[k] + (kindRowFor(k) ? '' : ', sense mena') + ')';
+    }).join(' · ');
+    box.appendChild(seen);
+  }
+}
+// A change to the letters table moves every element that was left as the
+// reading made it; the ones corrected one by one in the panel keep what the
+// panel said, which is the whole point of keeping the two apart.
+function reapplyKindMap(){
+  var ed = elementEditsOf();
+  (state.elements||[]).forEach(function(e){
+    var o = ed[e.tag] || {}, kind = e.kind, fld = e.field;
+    applyKindMap(e);
+    if(o.kind !== undefined) e.kind = o.kind;
+    if(o.field !== undefined) e.field = !!o.field;
+    if(!e.auto && o.kind === undefined && o.field === undefined && !kindRowFor(e.letters)){
+      e.kind = kind; e.field = fld;   // nothing in the table to go on: leave it be
+    }
+  });
+  state.elements.sort(byElement);
+  persistConjunts(); renderElementsPanel();
+}
+els.elemFilter.addEventListener('input', renderElementsPanel);
+els.elemKindsBtn.addEventListener('click', function(){
+  var open = els.elemKindsBox.style.display !== 'none';
+  els.elemKindsBox.style.display = open ? 'none' : 'block';
+  if(!open) renderKindsBox();
+});
+els.elemAddBtn.addEventListener('click', function(){
+  var tag = (prompt('Etiqueta de l\'element (per exemple 540SB16):') || '').trim().toUpperCase();
+  if(!tag) return;
+  if((state.elements||[]).some(function(e){ return e.tag === tag; })){
+    showToast('Ja hi ha un element amb aquesta etiqueta.');
+    return;
+  }
+  var m = TAG_SHEET_FIRST.exec(tag) || TAG_LETTER_FIRST.exec(tag);
+  var num = m ? (TAG_SHEET_FIRST.test(tag) ? m[1] : m[2]) : '';
+  var letters = m ? (TAG_SHEET_FIRST.test(tag) ? m[2] : m[1]) : '';
+  var e = {tag: tag, letters: letters, num: num, kind: '', field: false,
+           station: stationOfSheetNum(num, state.stations), name: '',
+           sheet: '', sheets: [], auto: false};
+  (state.sheets||[]).forEach(function(x){ if(!e.sheet && sheetNumOf(x.sheet) === num){ e.sheet = x.sheet; e.sheets = [x.sheet]; } });
+  applyKindMap(e);
+  state.elements.push(e);
+  state.elements.sort(byElement);
+  // a hand-made element is not a reading, so nothing about it is remembered
+  // as a correction: it simply stays, like a table built by hand
+  persistConjunts(); renderElementsPanel();
+});
+els.elementsClearBtn.addEventListener('click', function(){
+  if(!(state.elements||[]).length) return;
+  if(!confirm('Buidar els ' + state.elements.length + ' elements i les estacions? Les correccions fetes a mà també es perden.')) return;
+  state.elements = []; state.stations = []; state.elementEdits = emptyElementEdits();
+  persistConjunts(); renderElementsPanel();
 });
 
 // ===== Marked pages ========================================================
@@ -4398,7 +5109,7 @@ function allExportPages(){
   return Object.keys(set).map(Number).filter(function(p){ return p >= 1 && (!state.numPages || p <= state.numPages); }).sort(function(a,b){ return a-b; });
 }
 function hasExportContent(){
-  return !!(state.conjunts.length || state.tables.length || state.refs.length || state.sheets.length || state.sections.length);
+  return !!(state.conjunts.length || state.tables.length || state.refs.length || state.sheets.length || state.sections.length || (state.elements||[]).length);
 }
 // An exported PDF always renumbers from 1, so a JSON meant to pair with it must
 // have its page numbers moved onto that PDF's numbering (125,126,127 -> 1,2,3).
@@ -4495,7 +5206,24 @@ function catalogPayload(){
     return st;
   });
   if(state.refs.length) out.refs = state.refs.map(function(r){ return {kind:r.kind, page:pg(r.page), label:refTitle(r)}; });
-  if(state.sheets.length) out.sheets = state.sheets.map(function(x){ return {sheet:x.sheet, page:pg(x.page)}; });
+  if(state.sheets.length) out.sheets = state.sheets.map(function(x){
+    var o = {sheet:x.sheet, page:pg(x.page)};
+    if(x.title) o.title = x.title;
+    return o;
+  });
+  // The zones of the machine and the devices drawn on the schematic. Both are
+  // blocks of their own, so a reader that knows nothing about them opens the
+  // file exactly as before. No page number inside an element on purpose: an
+  // element points at its SHEET, and sheets[] is what carries the page --
+  // already moved onto the cut-down PDF when there is one.
+  if((state.stations||[]).length) out.stations = state.stations.map(function(x){
+    return {num:x.num, name:x.name||'', sheet:x.sheet||''};
+  });
+  if((state.elements||[]).length) out.elements = state.elements.map(function(e){
+    return {tag:e.tag, letters:e.letters||'', kind:e.kind||'', field:!!e.field,
+            station:(e.station === undefined ? null : e.station), name:e.name||'',
+            sheet:e.sheet||'', sheets:(e.sheets||[]).slice()};
+  });
   // Only when there is something to say: an absent block means "not known",
   // and the field app then falls back to the electrical table's own name.
   if(schematicFilled()) out.schematic = JSON.parse(JSON.stringify(state.schematic));
@@ -4739,7 +5467,7 @@ function importCatalogJson(data){
     : (Array.isArray(data) ? data : null));
   // A JSON may carry only data tables or marked pages (no conjunt at all) and
   // still be valid.
-  if(!list && data && (Array.isArray(data.tables) || Array.isArray(data.refs) || Array.isArray(data.sheets))) list = [];
+  if(!list && data && (Array.isArray(data.tables) || Array.isArray(data.refs) || Array.isArray(data.sheets) || Array.isArray(data.elements))) list = [];
   if(!list){ showToast('El JSON no sembla un catàleg vàlid.'); return; }
   normalizeConjunts(list); // migrate legacy flat-rows shape; ensure subgrups + num
   list.forEach(function(c){
@@ -4773,18 +5501,32 @@ function importCatalogJson(data){
     normalizeSheets(data.sheets).forEach(function(x){ if(havePage[x.page]) return; state.sheets.push(x); havePage[x.page] = 1; nS++; });
     state.sheets.sort(function(a,b){ return a.page - b.page; });
   }
+  var nE = 0;
+  if(data && Array.isArray(data.stations) && data.stations.length && !(state.stations||[]).length){
+    state.stations = normalizeStations(data.stations);
+  }
+  if(data && Array.isArray(data.elements) && data.elements.length){
+    var haveTag = {}; (state.elements||[]).forEach(function(e){ haveTag[e.tag] = 1; });
+    normalizeElements(data.elements).forEach(function(e){
+      if(haveTag[e.tag]) return;
+      haveTag[e.tag] = 1; state.elements.push(e); nE++;
+    });
+    state.elements.sort(byElement);
+  }
   persistConjunts();
   renderMachinePanel();
   renderConjuntsPanel();
   renderTablesPanel();
   renderRefsPanel();
   renderSheetsPanel();
+  renderElementsPanel();
   renderSectionsPanel();
   var parts = [];
   if(list.length) parts.push(list.length + (list.length===1 ? ' conjunt' : ' conjunts'));
   if(nT) parts.push(nT + (nT===1 ? ' taula' : ' taules'));
   if(nR) parts.push(nR + (nR===1 ? ' pàgina marcada' : ' pàgines marcades'));
   if(nS) parts.push(nS + ' fulls d\'esquema');
+  if(nE) parts.push(nE + ' elements');
   showToast(parts.length ? (parts.join(', ') + ' importats.') : 'El JSON no portava res per importar.');
 }
 els.importJsonBtn.addEventListener('click', function(){ els.importJsonInput.click(); });
