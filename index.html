@@ -3724,12 +3724,44 @@ function renderSectionsPanel(){
 }
 // -- what the running header, headings and footers of a body page look like --
 var RM_SKIP_LINE = /^page\s+\d+\s+of\s+\d+$|^(machine|serial|project|m[aà]quina|n[º°]?\s*de\s*serie|proyecto)\b.{0,14}:|MANUAL\s+DE\s+INSTRU|OPERATING AND MAINTEN|MANUAL DE (USO|OPERACI)/i;
-function rmPageNumberOf(lines){
+// Which page of the manual this is, off the line the manual prints: "Page 7
+// of 136", "Pág. 7 de 136", "Pagina 7 van 141". Matching those words was
+// costly out of all proportion -- a Dutch manual says "van", so not one page
+// of it counted as body, and with no body pages there was no index, no data
+// sheet, no spares list and no marked pages, and the whole manual was taken
+// for schematic annex. The words change with the language; the SHAPE does
+// not: a word, this page's number, another word, and how many pages there
+// are. So every line of that shape is a candidate, and which of them is the
+// real one is settled across the whole manual (rmPickPageNumbers), because
+// the shape alone is not rare enough -- a schematic sheet labelling two doors
+// "DEUR 13 DEUR 14" reads exactly like page 13 of 14.
+function rmPageNumbersOf(lines){
+  var out = [];
   for(var i=0;i<lines.length;i++){
-    var m = lines[i].text.match(/^(?:page|p[aá]g(?:ina)?\.?)\s+(\d+)\s+(?:of|de)\s+(\d+)$/i);
-    if(m) return parseInt(m[1],10);
+    var m = lines[i].text.match(/^([^\s\d]{2,14})\.?\s+(\d{1,4})\s+([^\s\d]{1,6})\.?\s+(\d{1,4})$/);
+    if(!m) continue;
+    var n = parseInt(m[2], 10), total = parseInt(m[4], 10);
+    if(n >= 1 && total >= n && total >= 5) out.push({n: n, total: total});
   }
-  return null;
+  return out;
+}
+// The manual's own page count is the total the most pages agree on; anything
+// else of that shape is something printed on a drawing. Sets, for every page,
+// which page of the manual it is -- and so whether it is body at all.
+function rmPickPageNumbers(infos){
+  var seen = {};
+  infos.forEach(function(info){
+    var mine = {};
+    (info.pageNums || []).forEach(function(c){ mine[c.total] = 1; });
+    Object.keys(mine).forEach(function(t){ seen[t] = (seen[t] || 0) + 1; });
+  });
+  var total = null;
+  Object.keys(seen).forEach(function(t){ if(total === null || seen[t] > seen[total]) total = t; });
+  infos.forEach(function(info){
+    var hit = (total === null) ? null : (info.pageNums || []).filter(function(c){ return String(c.total) === total; })[0];
+    info.manualPage = hit ? hit.n : null;
+    info.body = info.manualPage != null;
+  });
 }
 // Items of one page grouped into baselines, each with its text and extents.
 function rmLines(items, rot){
@@ -3786,20 +3818,28 @@ function rmHeadingsOf(lines, pageFs){
 }
 // -- the machine's data sheet: a label, and its value to the right on the same
 //    baseline (or spilling onto the baselines just above and below) --
+// The data sheet is a two-column table in prose -- label on the left, value on
+// the right -- and prose has no fixed slot to read from, so here the printed
+// word really is the only handle there is. Hence one more language whenever a
+// manual turns up in one: these are the Dutch labels, read off a Dutch
+// manual's own sheet. A label that is missing leaves a field empty, which the
+// machine card shows and anyone can fill in by hand.
 var RM_MACHINE_LABELS = [
-  [/^(MANUFACTURER|FABRICANTE)$/i, 'manufacturer'],
-  [/^(TYPE OF MACHINE|MACHINE TYPE|TIPO DE M[AÁ]QUINA|MODELO?)$/i, 'model'],
-  [/^(PROJECT|PROYECTO)( ?\/ ?(PURCHASING ORDER|OT|PEDIDO))?$/i, 'project'],
-  [/^(SERIAL NUMBER|SERIAL N[º°O]?\.?|N[º°O]?\.? ?DE SERIE|MACHINE NUMBER)$/i, 'serial'],
-  [/^(MANUFACTURING YEAR|YEAR OF MANUFACTURE|YEAR CONSTRUCTION|A[ÑN]O DE FABRICACI[OÓ]N)( ?\/ ?CE MARKING)?$/i, 'year'],
-  [/^(DESIGNED FOR|DISE[ÑN]AD[AO] PARA|USO PREVISTO)$/i, 'purpose'],
-  [/^(CLIENT USER|CLIENT|CLIENTE|USUARIO|CUSTOMER)$/i, 'client'],
-  [/^(FINAL LOCATION|PLACE OF INSTALLATION|UBICACI[OÓ]N( FINAL)?|INSTALATION SITE)$/i, 'site'],
-  [/^(VOLTAGE( AMONG PHASES| BETWEEN PHASES)?|TENSI[OÓ]N( ENTRE FASES)?|POWER INFEED)$/i, 'voltage'],
-  [/^(FREQUENCY|FRECUENCIA)$/i, 'freq'],
-  [/^(INSTALLED POWER|TOTAL POWER|POTENCIA (INSTALADA|TOTAL))$/i, 'power'],
-  [/^(AIR PRESSURE|WORKING PRESSURE( \(bar\))?|PRESI[OÓ]N (DE )?(AIRE|TRABAJO))$/i, 'airBar'],
-  [/^(AIR CONSUMPTION|CONSUMO (DE )?AIRE)$/i, 'airLpm']
+  [/^(MANUFACTURER|FABRICANTE|FABRIKANT)$/i, 'manufacturer'],
+  [/^(TYPE OF MACHINE|MACHINE TYPE|TIPO DE M[AÁ]QUINA|MODELO?|TYPE MACHINE)$/i, 'model'],
+  [/^(PROJECT|PROYECTO)( ?\/ ?(PURCHASING ORDER|OT|PEDIDO))?$|^PROJECT[-\s\/]*INKOOPORDER$/i, 'project'],
+  [/^(SERIAL NUMBER|SERIAL N[º°O]?\.?|N[º°O]?\.? ?DE SERIE|MACHINE NUMBER|SERIENUMMER)$/i, 'serial'],
+  [/^(MANUFACTURING YEAR|YEAR OF MANUFACTURE|YEAR CONSTRUCTION|A[ÑN]O DE FABRICACI[OÓ]N|PRODUCTIEJAAR)( ?\/ ?(CE MARKING|CE-MARKERING))?$/i, 'year'],
+  [/^(DESIGNED FOR|DISE[ÑN]AD[AO] PARA|USO PREVISTO|ONTWORPEN VOOR)$/i, 'purpose'],
+  [/^(CLIENT USER|CLIENT|CLIENTE|USUARIO|CUSTOMER|KLANT( GEBRUIKER)?)$/i, 'client'],
+  [/^(FINAL LOCATION|PLACE OF INSTALLATION|UBICACI[OÓ]N( FINAL)?|INSTALATION SITE|EINDLOCATIE)$/i, 'site'],
+  [/^(VOLTAGE( AMONG PHASES| BETWEEN PHASES)?|TENSI[OÓ]N( ENTRE FASES)?|POWER INFEED|SPANNING( TUSSEN FASEN)?)$/i, 'voltage'],
+  [/^(FREQUENCY|FRECUENCIA|FREQUENTIE)$/i, 'freq'],
+  // the Dutch "installed" carries a diaeresis that some manuals hand back as a
+  // broken glyph, so the accented letter is not what the match hangs on
+  [/^(INSTALLED POWER|TOTAL POWER|POTENCIA (INSTALADA|TOTAL)|GE.?.?NSTALLEERD VERMOGEN)$/i, 'power'],
+  [/^(AIR PRESSURE|WORKING PRESSURE( \(bar\))?|PRESI[OÓ]N (DE )?(AIRE|TRABAJO)|LUCHTDRUK)$/i, 'airBar'],
+  [/^(AIR CONSUMPTION|CONSUMO (DE )?AIRE|LUCHTVERBRUIK)$/i, 'airLpm']
 ];
 // Splits a baseline into segments at gaps wider than a word space: on the
 // data sheet that's label | value, on the power table label | value | label | value.
@@ -3821,15 +3861,18 @@ function rmSegments(line, gap){
   });
   return segs;
 }
+// A printed label may carry its own colon ("SERIENUMMER:"), which is
+// punctuation and not part of the word.
+function rmLabelText(s){ return (s || '').replace(/\s*:\s*$/, ''); }
 function rmMachineFromLines(lines, found){
   lines.forEach(function(line){
     var segs = rmSegments(line);
     segs.forEach(function(sg, i){
-      var field = null;
-      for(var k=0;k<RM_MACHINE_LABELS.length;k++){ if(RM_MACHINE_LABELS[k][0].test(sg.text)){ field = RM_MACHINE_LABELS[k][1]; break; } }
+      var field = null, txt = rmLabelText(sg.text);
+      for(var k=0;k<RM_MACHINE_LABELS.length;k++){ if(RM_MACHINE_LABELS[k][0].test(txt)){ field = RM_MACHINE_LABELS[k][1]; break; } }
       if(!field || found[field]) return;
       var value = '';
-      if(i+1 < segs.length && !RM_MACHINE_LABELS.some(function(L){ return L[0].test(segs[i+1].text); })){
+      if(i+1 < segs.length && !RM_MACHINE_LABELS.some(function(L){ return L[0].test(rmLabelText(segs[i+1].text)); })){
         value = segs[i+1].text;
       } else {
         // the value sits on neighbouring baselines (a two-line address)
@@ -3979,8 +4022,10 @@ function readBomPage(items, box, sheetNums, page){
 function rmCollectPage(page){
   return Promise.all([getPageItemsFull(page), pageBox(page)]).then(function(r){
     var items = r[0], lines = rmLines(items, 0);
-    var info = {page:page, items:items, box:r[1], lines:lines, manualPage: rmPageNumberOf(lines), headings: rmHeadingsOf(lines, rmMedianFs(lines))};
-    info.body = info.manualPage != null;
+    // manualPage and body are settled once the whole manual is in, by
+    // rmPickPageNumbers: one page alone cannot tell which "N of M" is real
+    var info = {page:page, items:items, box:r[1], lines:lines, pageNums: rmPageNumbersOf(lines),
+                manualPage: null, body: false, headings: rmHeadingsOf(lines, rmMedianFs(lines))};
     return info;
   });
 }
@@ -4002,6 +4047,7 @@ function readManual(){
     });
   })(p);
   return chain.then(function(){
+    rmPickPageNumbers(infos);
     // 1. the index: a section starts on the first page carrying its heading
     var seen = {}, sections = [];
     infos.forEach(function(info){
@@ -4031,7 +4077,7 @@ function readManual(){
     function infoOf(page){ return infos[page-1]; }
     // 2. the machine card, from any body page that carries its labels
     var found = {};
-    var dataSecs = state.sections.filter(function(x){ return /MANUFACTURER|MACHINE DATA|TECHNICAL (SPEC|FEATURE)|DATOS (DEL FABRICANTE|DE LA M)|CARACTER[IÍ]STICAS T/i.test(x.title); });
+    var dataSecs = state.sections.filter(function(x){ return /MANUFACTURER|MACHINE DATA|TECHNICAL (SPEC|FEATURE)|DATOS (DEL FABRICANTE|DE LA M)|CARACTER[IÍ]STICAS T|FABRIKANT|MACHINEGEGEVENS|TECHNISCHE SPECIFICATIE/i.test(x.title); });
     var dataPages = {};
     dataSecs.forEach(function(sec){
       var r = sectionRange(new RegExp(sec.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'));
