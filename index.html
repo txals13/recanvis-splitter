@@ -120,11 +120,6 @@
     display:flex; align-items:center; gap:8px; margin-bottom:10px; flex-wrap:wrap;
   }
   #conjuntsPanelHeader strong{font-size:13px; margin-right:4px;}
-  #remapLbl{
-    display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted);
-    cursor:pointer; margin-left:4px;
-  }
-  #remapLbl input{width:auto; cursor:pointer;}
   #conjuntChipsList{display:flex; flex-wrap:wrap; gap:10px;}
   .conjuntChip{
     background:var(--panel2); border:1px solid var(--border); border-radius:8px;
@@ -358,12 +353,8 @@
   <div id="conjuntsPanelHeader">
     <strong>Conjunts</strong>
     <button id="exportCombinedBtn">Exporta tots (un sol JSON)</button>
-    <button id="exportCombinedPdfBtn">Exporta tots (un sol PDF)</button>
     <button id="exportCatalogBtn">Exporta tots (un JSON per conjunt)</button>
     <button id="exportCatalogPdfBtn">Exporta tots (un PDF per conjunt)</button>
-    <label id="remapLbl" title="Marcat: el PDF exportat porta només les pàgines que el JSON fa servir (dibuixos, taules, esquemes, pàgines marcades, inicis de secció) i el JSON es renumera perquè hi quadri: una parella més petita per al field app. Desmarcat: el JSON manté la numeració del manual i la parella és el manual sencer.">
-      <input type="checkbox" id="remapPagesChk"> Retalla el PDF i renumera el JSON perquè quadrin
-    </label>
   </div>
   <div id="conjuntChipsList"></div>
 </div>
@@ -712,9 +703,7 @@ var els = {
   exportConjuntBtn: document.getElementById('exportConjuntBtn'),
   exportConjuntPdfBtn: document.getElementById('exportConjuntPdfBtn'),
   exportConjuntSvgBtn: document.getElementById('exportConjuntSvgBtn'),
-  exportCombinedPdfBtn: document.getElementById('exportCombinedPdfBtn'),
   exportCatalogPdfBtn: document.getElementById('exportCatalogPdfBtn'),
-  remapPagesChk: document.getElementById('remapPagesChk'),
   menuImportOverlay: document.getElementById('menuImportOverlay'),
   menuImportList: document.getElementById('menuImportList'),
   menuImportCancel: document.getElementById('menuImportCancel'),
@@ -5091,23 +5080,6 @@ function allConjuntsPages(){
   state.conjunts.forEach(function(c){ conjuntPages(c).forEach(function(p){ set[p] = 1; }); });
   return Object.keys(set).map(Number).sort(function(a,b){ return a-b; });
 }
-// Every page the exported JSON points at: the conjunts' sheets, the data
-// tables' pages, the marked pages, the schematic sheets, where each section
-// starts, and the cover. A cut-down PDF has to carry all of them, or the JSON
-// would point at pages that aren't there.
-function allExportPages(){
-  var set = {};
-  allConjuntsPages().forEach(function(p){ set[p] = 1; });
-  state.tables.forEach(function(t){
-    (t.pages||[]).forEach(function(p){ set[p] = 1; });
-    (t.rows||[]).forEach(function(r){ if(r.page) set[r.page] = 1; });
-  });
-  state.refs.forEach(function(r){ if(r.page) set[r.page] = 1; });
-  state.sheets.forEach(function(x){ if(x.page) set[x.page] = 1; });
-  state.sections.forEach(function(x){ if(x.page) set[x.page] = 1; });
-  if(state.portadaPage) set[state.portadaPage] = 1;
-  return Object.keys(set).map(Number).filter(function(p){ return p >= 1 && (!state.numPages || p <= state.numPages); }).sort(function(a,b){ return a-b; });
-}
 function hasExportContent(){
   return !!(state.conjunts.length || state.tables.length || state.refs.length || state.sheets.length || state.sections.length || (state.elements||[]).length);
 }
@@ -5126,20 +5098,20 @@ function remapSerialized(sc, pages){
   });
   return sc;
 }
-function remapOn(){ return !!(els.remapPagesChk && els.remapPagesChk.checked); }
+// A conjunt's PDF carries that conjunt's pages and nothing else, numbered
+// from 1 -- there is no other shape it could have -- so its JSON is always
+// moved onto that numbering. This used to follow the export checkbox, and
+// with the box clear the pair came out silently wrong.
 function conjuntPayload(c){
   var idx = state.conjunts.indexOf(c);
-  var sc = serializeConjunt(c), pages = null;
-  if(remapOn()){
-    pages = conjuntPages(c);
-    sc = remapSerialized(JSON.parse(JSON.stringify(sc)), pages); // clone: never touch live state
-  }
+  var pages = conjuntPages(c);
+  var sc = remapSerialized(JSON.parse(JSON.stringify(serializeConjunt(c))), pages); // clone: never touch live state
   return {
     exportedAt: new Date().toISOString(),
-    sourceFile: pages ? (conjuntBaseName(c, idx) + '.pdf') : (state.fileName + '.pdf'),
-    pagesRenumbered: !!pages,
+    sourceFile: conjuntBaseName(c, idx) + '.pdf',
+    pagesRenumbered: true,
     machine: state.machine,
-    portadaPage: pages ? null : state.portadaPage, // the cover isn't in the conjunt's PDF
+    portadaPage: null,   // the cover isn't in the conjunt's PDF
     conjunt: sc
   };
 }
@@ -5179,43 +5151,38 @@ function serializeTable(t){
 }
 // Whole-catalog payload: every conjunt in a single file. importCatalogJson
 // already reads this {conjunts:[…]} shape, so the combined export round-trips.
+//
+// Its page numbers are the manual's own, because the PDF this file pairs with
+// is the manual as it arrived -- nothing to export, nothing to renumber. There
+// used to be a cut-down pairing as well, chosen by a checkbox, and it was a
+// trap: the PDF button cut the pages whatever the box said, so clearing it
+// produced a 212-page PDF with a JSON numbered over 300 -- every drawing one
+// tap away from the wrong page, and no warning. The cut also cost more than it
+// saved: it kept only the pages the catalogue points AT, so a procedure
+// running over four pages lost three of them, and the file came down by a
+// tenth. A manual you cannot read is not a smaller manual.
 function catalogPayload(){
-  var scs = state.conjunts.map(serializeConjunt), pages = null, map = null;
-  if(remapOn()){
-    pages = allExportPages();
-    map = {}; pages.forEach(function(p, i){ map[p] = i + 1; });
-    scs = JSON.parse(JSON.stringify(scs)).map(function(sc){ return remapSerialized(sc, pages); });
-  }
-  function pg(p){ return (p == null) ? p : (map ? (map[p] || null) : p); }
+  var scs = state.conjunts.map(serializeConjunt);
   var out = {
     exportedAt: new Date().toISOString(),
-    sourceFile: pages ? (combinedPdfFileName()) : (state.fileName + '.pdf'),
-    pagesRenumbered: !!pages,
+    sourceFile: state.fileName + '.pdf',
+    pagesRenumbered: false,
     machine: state.machine,
-    portadaPage: pg(state.portadaPage) || null,
+    portadaPage: state.portadaPage || null,
     conjunts: scs
   };
-  // Everything the reading found travels with the conjunts, whichever PDF the
-  // pair is built on: the whole manual, or the cut-down one -- which carries
-  // every page the JSON points at (allExportPages), so each number here is
-  // moved onto it the same way the conjunts' are.
-  if(state.tables.length) out.tables = state.tables.map(function(t){
-    var st = serializeTable(t);
-    st.pages = st.pages.map(pg).filter(Boolean);
-    st.rows.forEach(function(r){ if(r.page != null) r.page = pg(r.page); });
-    return st;
-  });
-  if(state.refs.length) out.refs = state.refs.map(function(r){ return {kind:r.kind, page:pg(r.page), label:refTitle(r)}; });
+  // Everything the reading found travels with the conjunts.
+  if(state.tables.length) out.tables = state.tables.map(serializeTable);
+  if(state.refs.length) out.refs = state.refs.map(function(r){ return {kind:r.kind, page:r.page, label:refTitle(r)}; });
   if(state.sheets.length) out.sheets = state.sheets.map(function(x){
-    var o = {sheet:x.sheet, page:pg(x.page)};
+    var o = {sheet:x.sheet, page:x.page};
     if(x.title) o.title = x.title;
     return o;
   });
   // The zones of the machine and the devices drawn on the schematic. Both are
   // blocks of their own, so a reader that knows nothing about them opens the
   // file exactly as before. No page number inside an element on purpose: an
-  // element points at its SHEET, and sheets[] is what carries the page --
-  // already moved onto the cut-down PDF when there is one.
+  // element points at its SHEET, and sheets[] is what carries the page.
   if((state.stations||[]).length) out.stations = state.stations.map(function(x){
     return {num:x.num, name:x.name||'', sheet:x.sheet||''};
   });
@@ -5227,16 +5194,11 @@ function catalogPayload(){
   // Only when there is something to say: an absent block means "not known",
   // and the field app then falls back to the electrical table's own name.
   if(schematicFilled()) out.schematic = JSON.parse(JSON.stringify(state.schematic));
-  if(state.sections.length) out.sections = state.sections.map(function(x){ return {num:x.num, title:x.title, page:pg(x.page)}; });
+  if(state.sections.length) out.sections = state.sections.map(function(x){ return {num:x.num, title:x.title, page:x.page}; });
   return out;
 }
-// Named after whatever PDF it pairs with: the source manual (…/Foo.pdf →
-// Foo.json), or the exported extract when the pages have been renumbered.
-function catalogFileName(){
-  var base = state.fileName || 'recanvis';
-  return remapOn() ? (base + '_recanvis.json') : (base + '.json');
-}
-function combinedPdfFileName(){ return (state.fileName || 'recanvis') + '_recanvis.pdf'; }
+// Named after the PDF it pairs with, which is the manual itself.
+function catalogFileName(){ return (state.fileName || 'recanvis') + '.json'; }
 function downloadJson(obj, filename){
   var blob = new Blob([JSON.stringify(obj, null, 2)], {type:'application/json'});
   var url = URL.createObjectURL(blob);
@@ -5344,7 +5306,6 @@ function loadJSZip(){
 function pad3(n){ n = String(n); while(n.length < 3) n = '0' + n; return n; }
 // Sequential with a yield between pages so the progress label repaints.
 function convertPagesToZip(M, doc, pages, zip, onProgress){
-  var renum = remapOn(); // match the JSON pairing: renumbered names when checked
   var i = 0;
   return new Promise(function(resolve, reject){
     (function step(){
@@ -5352,7 +5313,8 @@ function convertPagesToZip(M, doc, pages, zip, onProgress){
       try{
         if(onProgress) onProgress(i + 1, pages.length);
         var svg = M.drawPageAsSVG(doc, pages[i]);
-        zip.file('pag_' + pad3(renum ? (i + 1) : pages[i]) + '.svg', svg);
+        // numbered like the conjunt's own PDF and JSON, which start at 1
+        zip.file('pag_' + pad3(i + 1) + '.svg', svg);
         i++;
         setTimeout(step, 0);
       }catch(e){ reject(e); }
@@ -5403,7 +5365,7 @@ els.exportCombinedBtn.addEventListener('click', function(){
   if(nR) parts.push(nR + (nR===1?' pàgina marcada':' pàgines marcades'));
   if(nS) parts.push(nS + ' fulls');
   if(nX) parts.push(nX + ' seccions');
-  showToast('Exportat: ' + fn + ' (' + parts.join(', ') + ')' + (remapOn() ? ' · renumerat sobre les ' + allExportPages().length + ' pàgines del PDF retallat' : ''), 5000);
+  showToast('Exportat: ' + fn + ' (' + parts.join(', ') + ') · va amb el manual tal com és, ' + state.numPages + ' pàgines', 5000);
 });
 els.exportCatalogBtn.addEventListener('click', function(){
   if(!state.conjunts.length){ showToast('No hi ha cap conjunt creat.'); return; }
@@ -5420,20 +5382,6 @@ els.exportConjuntPdfBtn.addEventListener('click', function(){
   btn.disabled = true; btn.textContent = 'Generant PDF…';
   exportConjuntPdf(c, idx).then(function(n){
     showToast('PDF generat: ' + conjuntPdfFileName(c, idx) + ' (' + n + (n===1?' pàgina).':' pàgines).'));
-  }).catch(function(err){
-    showToast('Error generant el PDF: ' + err.message, 4000);
-  }).then(function(){ btn.disabled = false; btn.textContent = lbl; });
-});
-els.exportCombinedPdfBtn.addEventListener('click', function(){
-  if(!hasExportContent()){ showToast('No hi ha res per exportar.'); return; }
-  var pages = allExportPages();
-  if(!pages.length){ showToast('Res del catàleg no té cap pàgina assignada.'); return; }
-  var btn = els.exportCombinedPdfBtn, lbl = btn.textContent;
-  btn.disabled = true; btn.textContent = 'Generant PDF…';
-  buildPdfFromPages(pages).then(function(res){
-    var fn = combinedPdfFileName();
-    dlBytes(res.bytes, fn);
-    showToast('PDF generat: ' + fn + ' (' + res.count + ' pàgines' + (res.dropped ? ', ' + res.dropped + ' fora de rang omeses' : '') + ').', res.dropped ? 4000 : 2500);
   }).catch(function(err){
     showToast('Error generant el PDF: ' + err.message, 4000);
   }).then(function(){ btn.disabled = false; btn.textContent = lbl; });
