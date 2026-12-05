@@ -135,6 +135,18 @@
     font-size:12px; border:1px solid transparent;
   }
   .conjuntChip .gDel:hover{border-color:var(--danger); color:var(--danger);}
+  .conjuntChip select{display:block; margin-top:6px; font-size:11px; max-width:100%;}
+  .conjuntChip select.byHand{border-color:var(--accent);}
+  /* a full-width item in the wrapping row: the chips of a station start on a
+     line of their own without the list having to be nested */
+  .cjHead{flex-basis:100%; font-size:12px; font-weight:600; margin-top:4px;}
+  .cjHead span{font-weight:400; color:var(--muted);}
+  #conjuntsSummary{font-size:12px; color:var(--muted);}
+  #conjuntFamBox{margin:0 0 10px; padding:8px 10px; background:var(--panel2);
+    border:1px solid var(--border); border-radius:6px;}
+  .cjFamRow{display:grid; grid-template-columns:110px 240px auto; gap:8px;
+    align-items:center; margin-bottom:4px; justify-content:start;}
+  .cjFamRow input, .cjFamRow select{font-size:12px; width:100%;}
 
   /* ---- Data tables: the manual's tables that don't hang off a drawing ---- */
   #tablesPanel{
@@ -355,7 +367,10 @@
     <button id="exportCombinedBtn">Exporta tots (un sol JSON)</button>
     <button id="exportCatalogBtn">Exporta tots (un JSON per conjunt)</button>
     <button id="exportCatalogPdfBtn">Exporta tots (un PDF per conjunt)</button>
+    <button id="conjuntFamBtn" style="display:none;" title="Quin començament del número de dibuix és de quina estació">Taula de famílies</button>
+    <span id="conjuntsSummary"></span>
   </div>
+  <div id="conjuntFamBox" style="display:none;"></div>
   <div id="conjuntChipsList"></div>
 </div>
 
@@ -686,6 +701,9 @@ var els = {
   conjuntsPanel: document.getElementById('conjuntsPanel'),
   conjuntChipsList: document.getElementById('conjuntChipsList'),
   exportCombinedBtn: document.getElementById('exportCombinedBtn'),
+  conjuntFamBtn: document.getElementById('conjuntFamBtn'),
+  conjuntFamBox: document.getElementById('conjuntFamBox'),
+  conjuntsSummary: document.getElementById('conjuntsSummary'),
   exportCatalogBtn: document.getElementById('exportCatalogBtn'),
   nameModalOverlay: document.getElementById('nameModalOverlay'),
   nameModalLabel: document.getElementById('nameModalLabel'),
@@ -821,7 +839,9 @@ var state = {
   elements: [],        // every device tag printed on the schematic
   elementEdits: null,  // what the panel corrected by hand, kept apart so a
                        // second reading of the manual cannot wipe it
-  kindMap: null        // letters -> kind + field, his reading of the letters
+  kindMap: null,       // letters -> kind + field, his reading of the letters
+  familyMap: null,     // start of a drawing number -> station, his reading too
+  conjuntStations: null // the station chosen by hand for one conjunt, by its key
 };
 // -- Who the schematic is. The devices of the electrical list are ordered off
 //    the EPLAN schematic, not off the manual, and the schematic carries its own
@@ -897,6 +917,7 @@ function resetApp(){
   state.sheets = []; state.sections = [];
   state.stations = []; state.elements = [];
   state.elementEdits = emptyElementEdits(); state.kindMap = defaultKindMap();
+  state.familyMap = rememberedFamilies(); state.conjuntStations = {};
   pageBoxCache = {};
   state.prevCatalog = null; els.recoverBtn.style.display = 'none';
   if(muDoc != null && muMod){ try{ muMod.freeDocument(muDoc); }catch(e){} }
@@ -1438,7 +1459,7 @@ els.pickConjuntNameBtn.addEventListener('click', function(){
     var name = stripTitleLabel(text);
     els.conjuntDetailNameInput.value = name;
     var c = state.conjunts.find(function(x){ return x.id === state.currentConjuntId; });
-    if(c && name){ c.name = name; persistConjunts(); renderConjuntsPanel(); }
+    if(c && name){ c.name = name; followConjuntKey(c); persistConjunts(); renderConjuntsPanel(); }
   });
 });
 els.pickConjuntNumBtn.addEventListener('click', function(){
@@ -1446,7 +1467,7 @@ els.pickConjuntNumBtn.addEventListener('click', function(){
     var num = extractCodeFromLine(text);
     els.conjuntDetailNumInput.value = num;
     var c = state.conjunts.find(function(x){ return x.id === state.currentConjuntId; });
-    if(c && num){ c.num = num; persistConjunts(); renderConjuntsPanel(); }
+    if(c && num){ c.num = num; followConjuntKey(c); persistConjunts(); renderConjuntsPanel(); }
   });
 });
 
@@ -1467,6 +1488,31 @@ var CATALOG_LS_KEY = 'rs_catalog_v3';
 function loadAllCatalogs(){
   try{ return JSON.parse(localStorage.getItem(CATALOG_LS_KEY) || '{}'); }
   catch(e){ return {}; }
+}
+// The families table (see "Stations over the conjunts") is kept twice: with
+// each manual's catalog, and once on its own. How a builder numbers drawings
+// is a habit of the house, not of one manual, so the table the last manual
+// left is where the next one starts -- and it lives in the browser, never in
+// this file, because it is somebody's numbering scheme.
+var FAMILIES_LS_KEY = 'rs_families_v1';
+function normalizeFamilyMap(list){
+  return (Array.isArray(list) ? list : []).map(function(x){
+    x = x || {};
+    var st = parseInt(x.station, 10);
+    return {prefix: (x.prefix||'').toString().trim(), station: isNaN(st) ? null : st};
+  }).filter(function(x){ return x.prefix; });
+}
+function rememberedFamilies(){
+  try{ return normalizeFamilyMap(JSON.parse(localStorage.getItem(FAMILIES_LS_KEY) || '[]')); }
+  catch(e){ return []; }
+}
+function normalizeConjuntStations(o){
+  var out = {};
+  if(o && typeof o === 'object') Object.keys(o).forEach(function(k){
+    var st = o[k] === null ? null : parseInt(o[k], 10);
+    if(k && (st === null || !isNaN(st))) out[k] = st;
+  });
+  return out;
 }
 // What a machine is, for the field app: the three the panel always shows,
 // and then what the manual's data sheet says about it -- project, year, where
@@ -1516,7 +1562,11 @@ function loadCatalogForFile(fileName){
     stations: normalizeStations(raw.stations || []),
     elements: settleStoredElements(normalizeElements(raw.elements || []), raw.elementEdits),
     elementEdits: raw.elementEdits || emptyElementEdits(),
-    kindMap: normalizeKindMap(raw.kindMap || [])
+    kindMap: normalizeKindMap(raw.kindMap || []),
+    // a catalog saved before the table existed has none of its own, and takes
+    // the one the last manual left; one that has it keeps it, empty or not
+    familyMap: Array.isArray(raw.familyMap) ? normalizeFamilyMap(raw.familyMap) : rememberedFamilies(),
+    conjuntStations: normalizeConjuntStations(raw.conjuntStations)
   };
 }
 // Migrates stored conjunts to the current hierarchy:
@@ -1562,7 +1612,8 @@ function grupRowCount(g){
 function emptyCatalog(){
   return { machine:emptyMachine(), portadaPage:null, specPage:null, colLayout:null, conjunts:[],
            tables:[], refs:[], sheets:[], sections:[], stations:[], elements:[],
-           elementEdits:emptyElementEdits(), kindMap:defaultKindMap() };
+           elementEdits:emptyElementEdits(), kindMap:defaultKindMap(),
+           familyMap:rememberedFamilies(), conjuntStations:{} };
 }
 function applyCatalog(cat){
   state.machine = cat.machine; state.schematic = cat.schematic || emptySchematic();
@@ -1572,6 +1623,8 @@ function applyCatalog(cat){
   state.stations = cat.stations || []; state.elements = cat.elements || [];
   state.elementEdits = cat.elementEdits || emptyElementEdits();
   state.kindMap = normalizeKindMap(cat.kindMap || []);
+  state.familyMap = Array.isArray(cat.familyMap) ? cat.familyMap : rememberedFamilies();
+  state.conjuntStations = cat.conjuntStations || {};
 }
 function catalogHasContent(cat){
   if(!cat) return false;
@@ -1603,7 +1656,7 @@ els.recoverBtn.addEventListener('click', function(){
 });
 function persistConjunts(){
   var all = loadAllCatalogs();
-  all[state.fileName] = { machine: state.machine, schematic: state.schematic, portadaPage: state.portadaPage, specPage: state.specPage, colLayout: state.colLayout, conjunts: state.conjunts, tables: state.tables, refs: state.refs, sheets: state.sheets, sections: state.sections, stations: state.stations, elements: state.elements, elementEdits: state.elementEdits, kindMap: state.kindMap };
+  all[state.fileName] = { machine: state.machine, schematic: state.schematic, portadaPage: state.portadaPage, specPage: state.specPage, colLayout: state.colLayout, conjunts: state.conjunts, tables: state.tables, refs: state.refs, sheets: state.sheets, sections: state.sections, stations: state.stations, elements: state.elements, elementEdits: state.elementEdits, kindMap: state.kindMap, familyMap: state.familyMap, conjuntStations: state.conjuntStations };
   localStorage.setItem(CATALOG_LS_KEY, JSON.stringify(all));
 }
 function uid(){
@@ -2697,34 +2750,243 @@ els.redefineColsBtn.addEventListener('click', function(){
 });
 els.portadaInfo.addEventListener('click', function(){ if(state.portadaPage) openModal(state.portadaPage); });
 
+// ===== Stations over the conjunts ==========================================
+// The machine is cut into stations by its schematic, and the field app wants
+// the drawings under the same cut: a station is a set of conjunts. Nothing in
+// a manual says which drawing belongs to which station -- the drawings never
+// name one, the schematic never names a drawing, and the two are not even
+// written in the same language. What a drawing does carry is its NUMBER, and
+// a builder numbers by family: everything of one module starts alike. So the
+// reading is a table, from the start of a drawing number to a station, and
+// like the letters table it is a guess the manual never states: shown, edited,
+// kept with the catalog. Drawings numbered by the order they were made for
+// start with the order, not with a module, and no table can place those; they
+// are placed one by one.
+//
+// A conjunt's station is not stored ON it. The reading wipes its conjunts and
+// builds them again, so a station written there would go with them; the hand
+// choices sit apart, by the conjunt's number, and the station is worked out
+// each time from that and the table.
+function familyMapOf(){
+  if(!state.familyMap) state.familyMap = rememberedFamilies();
+  return state.familyMap;
+}
+function conjuntStationsOf(){
+  if(!state.conjuntStations) state.conjuntStations = {};
+  return state.conjuntStations;
+}
+function conjuntKey(c){
+  return (c.num||'').toString().trim() || (c.name||'').toString().trim();
+}
+function hasStation(num){
+  return (state.stations||[]).some(function(s){ return s.num === num; });
+}
+// The longest start wins, so a family can be carved out of a wider one.
+function familyStationOf(num){
+  var n = (num||'').toString().trim().toUpperCase(), best = null, len = 0;
+  if(!n) return null;
+  familyMapOf().forEach(function(r){
+    var p = (r.prefix||'').trim().toUpperCase();
+    if(p && p.length > len && n.indexOf(p) === 0){ best = r.station; len = p.length; }
+  });
+  return best;
+}
+// A station this manual does not have is no station: the table comes from the
+// last manual, and may speak of a machine with other zones.
+function conjuntStation(c){
+  var by = conjuntStationsOf(), k = conjuntKey(c);
+  var st = Object.prototype.hasOwnProperty.call(by, k) ? by[k] : familyStationOf(c.num);
+  return (st !== null && st !== undefined && hasStation(st)) ? st : null;
+}
+function conjuntStationByHand(c){
+  return Object.prototype.hasOwnProperty.call(conjuntStationsOf(), conjuntKey(c));
+}
+function setConjuntStation(c, st){
+  var by = conjuntStationsOf(), k = conjuntKey(c);
+  if(!k) return;
+  // choosing what the table already says is not a correction: left unmarked,
+  // the conjunt goes on following the table when the table changes
+  var fam = familyStationOf(c.num);
+  if(fam === null || !hasStation(fam)) fam = null;
+  if(st === fam) delete by[k]; else by[k] = st;
+}
+// The key is the conjunt's number or name, and both can be retyped: the choice
+// follows the conjunt to its new key unless another conjunt still answers to
+// the old one.
+function rekeyConjuntStation(c, oldKey){
+  var by = conjuntStationsOf(), now = conjuntKey(c);
+  if(!oldKey || !now || oldKey === now || !Object.prototype.hasOwnProperty.call(by, oldKey)) return;
+  if(state.conjunts.some(function(x){ return x !== c && conjuntKey(x) === oldKey; })) return;
+  by[now] = by[oldKey]; delete by[oldKey];
+}
+// The conjunt open in its detail view, after its name or number changed.
+function followConjuntKey(c){
+  if(!c) return;
+  rekeyConjuntStation(c, state.currentConjuntKey);
+  state.currentConjuntKey = conjuntKey(c);
+}
+function saveFamilies(){
+  try{ localStorage.setItem(FAMILIES_LS_KEY, JSON.stringify(normalizeFamilyMap(familyMapOf()))); }catch(e){}
+  persistConjunts();
+}
+// What a drawing number starts with, as far as its first separator: the piece
+// a family is told by, offered so nothing has to be typed from memory.
+function numberStart(num){
+  var m = /^[^.\-\/\s]+[.\-\/]?/.exec((num||'').toString().trim());
+  return m ? m[0] : '';
+}
+function stationOptionLabel(s){ return s.num + (s.name ? ' · ' + s.name : ''); }
+function renderFamBox(){
+  var box = els.conjuntFamBox;
+  box.innerHTML = '';
+  var head = document.createElement('div');
+  head.style.cssText = 'font-size:11px; color:var(--muted); margin-bottom:6px;';
+  head.textContent = 'El començament del número de dibuix diu de quina part de la màquina és. Això és una lectura, no res que el manual digui: posa-hi cada família amb la seva estació i els conjunts s\'hi acullen; el que triïs a mà en un conjunt mana sobre la taula. La taula es recorda per al manual següent.';
+  box.appendChild(head);
+  familyMapOf().forEach(function(r){
+    var row = document.createElement('div'); row.className = 'cjFamRow';
+    var P = document.createElement('input'); P.type = 'text'; P.value = r.prefix || '';
+    P.placeholder = 'comença per…';
+    P.addEventListener('change', function(){
+      r.prefix = (P.value||'').trim(); P.value = r.prefix;
+      saveFamilies(); renderConjuntsPanel();
+    });
+    row.appendChild(P);
+    var sel = document.createElement('select');
+    var none = document.createElement('option'); none.value = ''; none.textContent = '— cap estació —';
+    sel.appendChild(none);
+    (state.stations||[]).forEach(function(s){
+      var o = document.createElement('option'); o.value = String(s.num); o.textContent = stationOptionLabel(s);
+      sel.appendChild(o);
+    });
+    // a row brought from another manual may name a station this one lacks: it
+    // is shown as what it is instead of silently reading as "none"
+    if(r.station !== null && !hasStation(r.station)){
+      var gone = document.createElement('option'); gone.value = String(r.station);
+      gone.textContent = r.station + ' (no és en aquest manual)';
+      sel.appendChild(gone);
+    }
+    sel.value = r.station === null ? '' : String(r.station);
+    sel.addEventListener('change', function(){
+      r.station = sel.value === '' ? null : parseInt(sel.value, 10);
+      saveFamilies(); renderConjuntsPanel();
+    });
+    row.appendChild(sel);
+    var del = document.createElement('button'); del.textContent = '×';
+    del.title = 'Treu aquesta família de la taula';
+    del.addEventListener('click', function(){
+      state.familyMap = familyMapOf().filter(function(x){ return x !== r; });
+      saveFamilies(); renderConjuntsPanel();
+    });
+    row.appendChild(del);
+    box.appendChild(row);
+  });
+  var add = document.createElement('button');
+  add.textContent = '+ Família';
+  add.addEventListener('click', function(){
+    familyMapOf().push({prefix:'', station:null});
+    renderFamBox();
+  });
+  box.appendChild(add);
+  var counts = {}, placed = {};
+  state.conjunts.forEach(function(c){
+    var s = numberStart(c.num); if(!s) return;
+    counts[s] = (counts[s]||0) + 1;
+    if(conjuntStation(c) !== null) placed[s] = (placed[s]||0) + 1;
+  });
+  var keys = Object.keys(counts).sort(function(a,b){ return counts[b] - counts[a]; });
+  if(keys.length){
+    var seen = document.createElement('div');
+    seen.style.cssText = 'font-size:11px; color:var(--muted); margin-top:8px;';
+    seen.textContent = 'Començaments que surten en aquest manual: ' + keys.map(function(k){
+      var p = placed[k] || 0;
+      return k + ' (' + counts[k] + (p === counts[k] ? '' : (p ? ', ' + (counts[k]-p) + ' sense estació' : ', sense estació')) + ')';
+    }).join(' · ');
+    box.appendChild(seen);
+  }
+}
+function conjuntChip(c, zoned){
+  var chip = document.createElement('div');
+  chip.className = 'conjuntChip';
+  var nameEl = document.createElement('div');
+  nameEl.className = 'gName';
+  nameEl.textContent = c.name + (c.num ? ' · ' + c.num : '');
+  var rowCount = c.grups.reduce(function(sum,g){ return sum + grupRowCount(g); }, 0);
+  var metaEl = document.createElement('div');
+  metaEl.className = 'gMeta';
+  metaEl.textContent = c.grups.length + (c.grups.length===1?' grup · ':' grups · ') +
+    rowCount + (rowCount===1?' fila':' files');
+  var delBtn = document.createElement('button');
+  delBtn.className = 'gDel';
+  delBtn.textContent = '✕';
+  delBtn.addEventListener('click', function(e){
+    e.stopPropagation();
+    deleteConjunt(c.id);
+  });
+  chip.appendChild(nameEl);
+  chip.appendChild(metaEl);
+  if(zoned){
+    var st = conjuntStation(c), hand = conjuntStationByHand(c);
+    var sel = document.createElement('select');
+    sel.className = hand ? 'byHand' : '';
+    sel.title = hand ? 'Estació triada a mà' : 'Estació segons la taula de famílies';
+    var none = document.createElement('option'); none.value = ''; none.textContent = '— sense estació —';
+    sel.appendChild(none);
+    state.stations.forEach(function(s){
+      var o = document.createElement('option'); o.value = String(s.num); o.textContent = stationOptionLabel(s);
+      sel.appendChild(o);
+    });
+    sel.value = st === null ? '' : String(st);
+    // the chip itself opens the conjunt: choosing a station must not
+    sel.addEventListener('click', function(e){ e.stopPropagation(); });
+    sel.addEventListener('change', function(){
+      setConjuntStation(c, sel.value === '' ? null : parseInt(sel.value, 10));
+      persistConjunts(); renderConjuntsPanel();
+    });
+    chip.appendChild(sel);
+  }
+  chip.appendChild(delBtn);
+  chip.addEventListener('click', function(){ openConjuntDetail(c.id); });
+  return chip;
+}
 function renderConjuntsPanel(){
   els.conjuntsPanel.style.display = state.conjunts.length ? 'block' : 'none';
   els.conjuntChipsList.innerHTML = '';
+  // Without a schematic there are no stations to hang anything from, and the
+  // panel is the flat list it always was.
+  var zoned = (state.stations||[]).length > 0;
+  els.conjuntFamBtn.style.display = zoned ? '' : 'none';
+  els.conjuntsSummary.textContent = '';
+  if(!zoned){
+    els.conjuntFamBox.style.display = 'none';
+    state.conjunts.forEach(function(c){ els.conjuntChipsList.appendChild(conjuntChip(c, false)); });
+    return;
+  }
+  if(els.conjuntFamBox.style.display !== 'none') renderFamBox();
+  var groups = state.stations.map(function(s){ return {station: s.num, list: []}; });
+  var loose = {station: null, list: []};
   state.conjunts.forEach(function(c){
-    var chip = document.createElement('div');
-    chip.className = 'conjuntChip';
-    var nameEl = document.createElement('div');
-    nameEl.className = 'gName';
-    nameEl.textContent = c.name + (c.num ? ' · ' + c.num : '');
-    var rowCount = c.grups.reduce(function(sum,g){ return sum + grupRowCount(g); }, 0);
-    var metaEl = document.createElement('div');
-    metaEl.className = 'gMeta';
-    metaEl.textContent = c.grups.length + (c.grups.length===1?' grup · ':' grups · ') +
-      rowCount + (rowCount===1?' fila':' files');
-    var delBtn = document.createElement('button');
-    delBtn.className = 'gDel';
-    delBtn.textContent = '✕';
-    delBtn.addEventListener('click', function(e){
-      e.stopPropagation();
-      deleteConjunt(c.id);
-    });
-    chip.appendChild(nameEl);
-    chip.appendChild(metaEl);
-    chip.appendChild(delBtn);
-    chip.addEventListener('click', function(){ openConjuntDetail(c.id); });
-    els.conjuntChipsList.appendChild(chip);
+    var st = conjuntStation(c);
+    var g = st === null ? loose : groups.filter(function(x){ return x.station === st; })[0];
+    (g || loose).list.push(c);
+  });
+  els.conjuntsSummary.textContent = (state.conjunts.length - loose.list.length) + ' de ' + state.conjunts.length + ' amb estació';
+  groups.concat([loose]).forEach(function(g){
+    if(!g.list.length) return;
+    var h = document.createElement('div'); h.className = 'cjHead';
+    h.appendChild(document.createTextNode(stationName(g.station) + ' '));
+    var cnt = document.createElement('span');
+    cnt.textContent = '(' + g.list.length + (g.list.length===1 ? ' conjunt)' : ' conjunts)');
+    h.appendChild(cnt);
+    els.conjuntChipsList.appendChild(h);
+    g.list.forEach(function(c){ els.conjuntChipsList.appendChild(conjuntChip(c, true)); });
   });
 }
+els.conjuntFamBtn.addEventListener('click', function(){
+  var open = els.conjuntFamBox.style.display !== 'none';
+  els.conjuntFamBox.style.display = open ? 'none' : 'block';
+  if(!open) renderFamBox();
+});
 
 // -- Conjunt detail modal: lists the conjunt's grups, lets you add a new one
 //    from the pages currently checked in the main grid, or bulk-import
@@ -2733,6 +2995,7 @@ function openConjuntDetail(conjuntId){
   var c = state.conjunts.find(function(x){ return x.id === conjuntId; });
   if(!c) return;
   state.currentConjuntId = conjuntId;
+  state.currentConjuntKey = conjuntKey(c);
   els.conjuntDetailNameInput.value = c.name;
   els.conjuntDetailNumInput.value = c.num || '';
   renderGrupsList(c);
@@ -2790,6 +3053,7 @@ els.conjuntDetailNameInput.addEventListener('input', function(){
 els.conjuntDetailNameInput.addEventListener('blur', function(){
   var name = els.conjuntDetailNameInput.value.trim();
   if(!name){ showToast('Posa un nom al conjunt.'); return; }
+  followConjuntKey(state.conjunts.find(function(x){ return x.id === state.currentConjuntId; }));
   persistConjunts();
   renderConjuntsPanel();
 });
@@ -2798,6 +3062,7 @@ els.conjuntDetailNumInput.addEventListener('input', function(){
   if(c) c.num = els.conjuntDetailNumInput.value.trim();
 });
 els.conjuntDetailNumInput.addEventListener('blur', function(){
+  followConjuntKey(state.conjunts.find(function(x){ return x.id === state.currentConjuntId; }));
   persistConjunts();
   renderConjuntsPanel();
 });
@@ -4984,7 +5249,7 @@ els.elementsClearBtn.addEventListener('click', function(){
   if(!(state.elements||[]).length) return;
   if(!confirm('Buidar els ' + state.elements.length + ' elements i les estacions? Les correccions fetes a mà també es perden.')) return;
   state.elements = []; state.stations = []; state.elementEdits = emptyElementEdits();
-  persistConjunts(); renderElementsPanel();
+  persistConjunts(); renderElementsPanel(); renderConjuntsPanel();
 });
 
 // ===== Marked pages ========================================================
@@ -5273,7 +5538,16 @@ function serializeTable(t){
 // running over four pages lost three of them, and the file came down by a
 // tenth. A manual you cannot read is not a smaller manual.
 function catalogPayload(){
-  var scs = state.conjunts.map(serializeConjunt);
+  // The station goes on the conjunt as one more key, the same number an
+  // element carries, and only when there is one: a reader that has never heard
+  // of it sees the conjunts it always saw, and an absent key means "not known".
+  // The single-conjunt export leaves it out -- it carries no stations[] for
+  // the number to point at.
+  var scs = state.conjunts.map(function(c){
+    var sc = serializeConjunt(c), st = conjuntStation(c);
+    if(st !== null) sc.station = st;
+    return sc;
+  });
   var out = {
     exportedAt: new Date().toISOString(),
     sourceFile: state.fileName + '.pdf',
@@ -5529,7 +5803,14 @@ function importCatalogJson(data){
   if(!list && data && (Array.isArray(data.tables) || Array.isArray(data.refs) || Array.isArray(data.sheets) || Array.isArray(data.elements))) list = [];
   if(!list){ showToast('El JSON no sembla un catàleg vàlid.'); return; }
   normalizeConjunts(list); // migrate legacy flat-rows shape; ensure subgrups + num
+  var cameWithStation = [];
   list.forEach(function(c){
+    // the station is never kept on the conjunt here (see conjuntStation)
+    if(c.station !== undefined){
+      var cst = parseInt(c.station, 10);
+      if(!isNaN(cst)) cameWithStation.push({c: c, st: cst});
+      delete c.station;
+    }
     c.id = uid(); // fresh ids so an import never collides with existing state
     (c.grups||[]).forEach(function(g){ g.id = uid(); (g.subgrups||[]).forEach(function(sg){ sg.id = uid(); }); });
     state.conjunts.push(c);
@@ -5572,6 +5853,9 @@ function importCatalogJson(data){
     });
     state.elements.sort(byElement);
   }
+  // only now, with the stations in: whether a station is the table's or a
+  // hand choice is judged against the stations this catalog has
+  cameWithStation.forEach(function(x){ setConjuntStation(x.c, x.st); });
   persistConjunts();
   renderMachinePanel();
   renderConjuntsPanel();
