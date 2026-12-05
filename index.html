@@ -1514,7 +1514,7 @@ function loadCatalogForFile(fileName){
     sheets: normalizeSheets(raw.sheets || []),
     sections: normalizeSections(raw.sections || []),
     stations: normalizeStations(raw.stations || []),
-    elements: normalizeElements(raw.elements || []),
+    elements: settleStoredElements(normalizeElements(raw.elements || []), raw.elementEdits),
     elementEdits: raw.elementEdits || emptyElementEdits(),
     kindMap: normalizeKindMap(raw.kindMap || [])
   };
@@ -3752,7 +3752,7 @@ function rmFurniture(text){ return rmIsPageLine(text) || RM_SKIP_LINE.test(text 
 // are. So every line of that shape is a candidate, and which of them is the
 // real one is settled across the whole manual (rmPickPageNumbers), because
 // the shape alone is not rare enough -- a schematic sheet labelling two doors
-// "DEUR 13 DEUR 14" reads exactly like page 13 of 14.
+// "DOOR 3 DOOR 4" reads exactly like page 3 of 4.
 function rmPageNumbersOf(lines){
   var out = [];
   for(var i=0;i<lines.length;i++){
@@ -4333,7 +4333,7 @@ function readSheetCard(page){
       });
       if(!num) return;
       // the description cell holds two lines, and the second is part of the
-      // name: "STATION 700:" over "BOX FORMER" is one title
+      // name: "STATION 300:" over "LABELLER" is one title
       tit.sort(function(a,b){ return (b.w - a.w) || (a.u - b.u); });
       var title = tit.map(function(o){ return o.str; }).join(' ').replace(/\s+/g, ' ').trim();
       if(!best || title.length > best.title.length) best = {sheet: num, title: title, rot: rot, org: org};
@@ -4468,10 +4468,11 @@ els.sheetsClearBtn.addEventListener('click', function(){
 // station that runs until the next one; the sheets before the first (90 and
 // up) are the cabinet, and the sheets below 90 are drawings of the machine,
 // not a zone of it. A device tag is the sheet's number with what the device is
-// and which one it is -- 540SB16 -- or the other way round for the ones drawn
-// letter-first, M791. The letters say what kind of thing it is, and the text
-// printed under the tag says what it DOES, which is the only part a
-// technician can search by.
+// and which one it is -- 320SB4 -- and there the letters say what kind of
+// thing it is, while the text printed under the tag says what it DOES, which
+// is the only part a technician can search by. A tag drawn the other way
+// round, letters first, is lettered by a different habit and is not read by
+// its letters at all (see tagTakesKind).
 var ELEMENT_KINDS = [
   {kind:'sensor',   label:'sensor'},
   {kind:'valve',    label:'electrovàlvula'},
@@ -4513,8 +4514,8 @@ function kindLabel(kind){
   return '';
 }
 // -- the two printed shapes of a tag --
-var TAG_SHEET_FIRST = /^(\d{2,4})([A-Z]{1,3})(\d{1,3})([A-Z]?)$/;   // 540SB16
-var TAG_LETTER_FIRST = /^([A-Z]{1,3})(\d{2,4})([A-Z]?\d*)$/;        // M791, P340A
+var TAG_SHEET_FIRST = /^(\d{2,4})([A-Z]{1,3})(\d{1,3})([A-Z]?)$/;   // 320SB4
+var TAG_LETTER_FIRST = /^([A-Z]{1,3})(\d{2,4})([A-Z]?\d*)$/;        // M320, P320A
 // A tag has to carry the number of a sheet that EXISTS, or every code printed
 // on a schematic -- wire cross-sections, cable names, PLC addresses -- would
 // pass for a device.
@@ -4524,6 +4525,22 @@ function tagPartsOf(str, sheetNums){
   m = TAG_LETTER_FIRST.exec(t);
   if(m && sheetNums[m[2]]) return {num: m[2], letters: m[1]};
   return null;
+}
+// The letters table is a reading of the tags that open with their sheet's
+// number, and of those only: in 320M1 the M is a motor. In front of the
+// number the same letter stands for something else entirely, so a tag that
+// opens with letters must never borrow a kind from the table -- that is how a
+// 0 V rail ended up listed as a motor a technician could walk up to.
+function tagTakesKind(tag){
+  return TAG_SHEET_FIRST.test((tag||'').trim());
+}
+// M and P in front of a sheet number are not devices: they are the two
+// control potentials, 0 V and +24 V, named after the sheet that feeds them.
+// There is nothing there to find, replace or put in a report.
+var POTENTIAL_LETTERS = {M: 1, P: 1};
+function isPotentialTag(tag){
+  var m = TAG_LETTER_FIRST.exec((tag||'').trim());
+  return !!(m && POTENTIAL_LETTERS[m[1]]);
 }
 function sheetNumOf(sheet){
   var m = /^(\d+)/.exec(String(sheet||''));
@@ -4582,7 +4599,7 @@ function elementsOnSheet(card, items, sheetNums, into){
                        sheet: null, sheets: [], name: ''};
     }
     if(e.sheets.indexOf(card.sheet) < 0) e.sheets.push(card.sheet);
-    // 541SB10 is printed on sheet 541A, not on 541: a tag's own sheet is the
+    // 321SB2 is printed on sheet 321A, not on 321: a tag's own sheet is the
     // one it is DRAWN on whose number matches it, suffix and all.
     if(!e.sheet && mine === t.parts.num) e.sheet = card.sheet;
   });
@@ -4627,12 +4644,32 @@ function elementsOnSheet(card, items, sheetNums, into){
     if(txt) e.name = txt;
   });
 }
+function kindRowOf(e){
+  return tagTakesKind(e.tag) ? kindRowFor(e.letters) : null;
+}
 // The kind and the "field" flag of an element follow the letters table unless
 // the panel has said otherwise for that one element.
 function applyKindMap(e){
-  var row = kindRowFor(e.letters);
+  var row = kindRowOf(e);
   e.kind = row ? row.kind : '';
   e.field = row ? !!row.field : false;
+}
+// A catalog saved before the letter-first rules still holds what they now
+// refuse, and it would be exported as it stands by anyone who did not think of
+// reading the manual again. So the stored READING is put through the same two
+// rules on the way in; what was added or corrected by hand is left alone.
+function settleStoredElements(list, edits){
+  edits = edits || {};
+  return (list||[]).filter(function(e){
+    return !(e.auto && isPotentialTag(e.tag));
+  }).map(function(e){
+    if(e.auto && !tagTakesKind(e.tag)){
+      var o = edits[e.tag] || {};
+      if(o.kind === undefined) e.kind = '';
+      if(o.field === undefined) e.field = false;
+    }
+    return e;
+  });
 }
 function emptyElementEdits(){ return {}; }
 function elementEditsOf(){
@@ -4713,7 +4750,12 @@ function readElements(cards, itemsOf){
     if(items) elementsOnSheet(c, items, sheetNums, into);
   });
   var stations = stationsFromSheets(cards);
-  var out = Object.keys(into).map(function(tag){
+  // The potentials are dropped only HERE, after every sheet has been read:
+  // while a sheet is read they still stand as tags, so the text printed under
+  // one stays with it instead of passing to the device in the next column.
+  var out = Object.keys(into).filter(function(tag){
+    return !isPotentialTag(tag);
+  }).map(function(tag){
     var e = into[tag];
     if(!e.sheet) e.sheet = e.sheets.slice().sort()[0] || '';
     e.station = stationOfSheetNum(e.num, stations);
@@ -4837,7 +4879,7 @@ function renderKindsBox(){
   box.innerHTML = '';
   var head = document.createElement('div');
   head.style.cssText = 'font-size:11px; color:var(--muted); margin-bottom:6px;';
-  head.textContent = 'Les lletres de l\'etiqueta diuen quina mena de dispositiu és. Això és una lectura, no res que el manual digui: canvia-la i els elements que no hagis tocat un per un s\'hi tornen a acollir.';
+  head.textContent = 'Les lletres de l\'etiqueta diuen quina mena de dispositiu és. Això és una lectura, no res que el manual digui: canvia-la i els elements que no hagis tocat un per un s\'hi tornen a acollir. Només val per a les etiquetes que comencen pel número de full (320M1); les que comencen per lletra queden sense mena.';
   box.appendChild(head);
   kindMapOf().forEach(function(r){
     var row = document.createElement('div'); row.className = 'elKindRow';
@@ -4877,9 +4919,13 @@ function renderKindsBox(){
     renderKindsBox();
   });
   box.appendChild(add);
-  // which letters the manual actually prints, so nothing has to be guessed
+  // which letters the manual actually prints, so nothing has to be guessed --
+  // counting only the tags the table reaches, or a letter would look worth
+  // adding for the sake of elements it will never move
   var counts = {};
-  (state.elements||[]).forEach(function(e){ counts[e.letters] = (counts[e.letters]||0) + 1; });
+  (state.elements||[]).forEach(function(e){
+    if(tagTakesKind(e.tag)) counts[e.letters] = (counts[e.letters]||0) + 1;
+  });
   var keys = Object.keys(counts).sort(function(a,b){ return counts[b] - counts[a]; });
   if(keys.length){
     var seen = document.createElement('div');
@@ -4900,7 +4946,7 @@ function reapplyKindMap(){
     applyKindMap(e);
     if(o.kind !== undefined) e.kind = o.kind;
     if(o.field !== undefined) e.field = !!o.field;
-    if(!e.auto && o.kind === undefined && o.field === undefined && !kindRowFor(e.letters)){
+    if(!e.auto && o.kind === undefined && o.field === undefined && !kindRowOf(e)){
       e.kind = kind; e.field = fld;   // nothing in the table to go on: leave it be
     }
   });
@@ -4914,7 +4960,7 @@ els.elemKindsBtn.addEventListener('click', function(){
   if(!open) renderKindsBox();
 });
 els.elemAddBtn.addEventListener('click', function(){
-  var tag = (prompt('Etiqueta de l\'element (per exemple 540SB16):') || '').trim().toUpperCase();
+  var tag = (prompt('Etiqueta de l\'element (per exemple 320SB4):') || '').trim().toUpperCase();
   if(!tag) return;
   if((state.elements||[]).some(function(e){ return e.tag === tag; })){
     showToast('Ja hi ha un element amb aquesta etiqueta.');
